@@ -35,16 +35,52 @@ const distimgui_ui_tunnel* g_ui = nullptr;
 alignas(ImGuiContext) unsigned char g_context_storage[sizeof(ImGuiContext)];
 alignas(ImGuiViewportP) unsigned char g_viewport_storage[sizeof(ImGuiViewportP)];
 alignas(ImDrawList) unsigned char g_draw_list_storage[sizeof(ImDrawList)];
-alignas(ImFont) unsigned char g_font_storage[sizeof(ImFont)];
 alignas(ImFontAtlas) unsigned char g_atlas_storage[sizeof(ImFontAtlas)];
-alignas(ImFontConfig) unsigned char g_font_config_storage[sizeof(ImFontConfig)];
 ImGuiContext& g_context = *reinterpret_cast<ImGuiContext*>(g_context_storage);
 ImGuiViewportP& g_viewport = *reinterpret_cast<ImGuiViewportP*>(g_viewport_storage);
 ImDrawList& g_draw_list = *reinterpret_cast<ImDrawList*>(g_draw_list_storage);
-ImFont& g_font = *reinterpret_cast<ImFont*>(g_font_storage);
 ImFontAtlas& g_atlas = *reinterpret_cast<ImFontAtlas*>(g_atlas_storage);
-ImFontConfig& g_font_config = *reinterpret_cast<ImFontConfig*>(g_font_config_storage);
 std::string g_clipboard;
+
+// Fake ImFont entries returned to the widget; each maps to a font registered in the host atlas
+// (host_font_id, 0 = the host's current font).
+const int kMaxFakeFonts = 8;
+alignas(ImFont) unsigned char g_fonts_storage[kMaxFakeFonts][sizeof(ImFont)];
+alignas(ImFontConfig) unsigned char g_font_configs_storage[kMaxFakeFonts][sizeof(ImFontConfig)];
+uint64_t g_font_host_ids[kMaxFakeFonts] = {};
+int g_font_count = 0;
+
+ImFont* CreateFakeFont(const char* name, uint64_t host_font_id)
+{
+    if (g_font_count >= kMaxFakeFonts)
+    {
+        return nullptr;
+    }
+    const int slot = g_font_count++;
+    std::memset(g_fonts_storage[slot], 0, sizeof(ImFont));
+    std::memset(g_font_configs_storage[slot], 0, sizeof(ImFontConfig));
+    ImFont* font = reinterpret_cast<ImFont*>(g_fonts_storage[slot]);
+    ImFontConfig* config = reinterpret_cast<ImFontConfig*>(g_font_configs_storage[slot]);
+    std::snprintf(config->Name, sizeof(config->Name), "%s", name != nullptr ? name : "");
+    config->FontDataOwnedByAtlas = false;
+    font->OwnerAtlas = &g_atlas;
+    font->Sources.push_back(config);
+    g_atlas.Fonts.push_back(font);
+    g_font_host_ids[slot] = host_font_id;
+    return font;
+}
+
+uint64_t HostFontId(ImFont* font)
+{
+    for (int i = 0; i < g_font_count; i++)
+    {
+        if (reinterpret_cast<ImFont*>(g_fonts_storage[i]) == font)
+        {
+            return g_font_host_ids[i];
+        }
+    }
+    return 0u;
+}
 
 // Each host ImGuiWindow (by ID) gets its own fake ImGuiWindow object so the widget can compare
 // window pointers (NodeAreaWindow, HoveredWindow, MouseDownIn).
@@ -158,16 +194,6 @@ void RefreshWindow()
     ApplyWindowState(state);
 }
 
-int InputTextStringCallback(ImGuiInputTextCallbackData* data)
-{
-    if (data->EventFlag == ImGuiInputTextFlags_CallbackResize)
-    {
-        std::string* str = static_cast<std::string*>(data->UserData);
-        str->resize(static_cast<std::size_t>(data->BufTextLen));
-        data->Buf = str->data();
-    }
-    return 0;
-}
 }  // namespace
 
 // Global context pointer declared in imgui_internal.h. The plugin's copy is hidden in the DLL.
@@ -180,21 +206,15 @@ void ImGuiTunnel_SetHost(const distimgui_host_services* host)
     std::memset(g_context_storage, 0, sizeof(g_context_storage));
     std::memset(g_viewport_storage, 0, sizeof(g_viewport_storage));
     std::memset(g_draw_list_storage, 0, sizeof(g_draw_list_storage));
-    std::memset(g_font_storage, 0, sizeof(g_font_storage));
     std::memset(g_atlas_storage, 0, sizeof(g_atlas_storage));
-    std::memset(g_font_config_storage, 0, sizeof(g_font_config_storage));
+    std::memset(g_fonts_storage, 0, sizeof(g_fonts_storage));
+    std::memset(g_font_configs_storage, 0, sizeof(g_font_configs_storage));
+    std::memset(g_font_host_ids, 0, sizeof(g_font_host_ids));
+    g_font_count = 0;
     std::memset(g_windows_storage, 0, sizeof(g_windows_storage));
     std::memset(g_window_ids, 0, sizeof(g_window_ids));
     g_window_count = 0;
     g_clipboard.clear();
-
-    // A fake font atlas containing one font named "VisualNodeSystem": the upstream library looks
-    // for that font by debug name and reuses it; the shim never loads font data itself.
-    std::snprintf(g_font_config.Name, sizeof(g_font_config.Name), "%s", "VisualNodeSystem");
-    g_font_config.FontDataOwnedByAtlas = false;
-    g_font.OwnerAtlas = &g_atlas;
-    g_font.Sources.push_back(&g_font_config);
-    g_atlas.Fonts.push_back(&g_font);
     g_context.IO.Fonts = &g_atlas;
     g_viewport.ID = 0;
     g_context.CurrentWindow = FindWindow(1u, true);
@@ -241,7 +261,6 @@ void ImGuiTunnel_BeginFrame()
     }
 
     g_ui->get_style(g_host->user, static_cast<void*>(&g_context.Style), static_cast<uint32_t>(sizeof(ImGuiStyle)));
-    g_font.EllipsisChar = static_cast<ImWchar>(state.ellipsis_char);
     std::memset(static_cast<void*>(&g_context.PlatformImeData), 0, sizeof(g_context.PlatformImeData));
     ApplyWindowState(state);
 }
@@ -395,15 +414,22 @@ ImFontConfig::ImFontConfig()
     RasterizerDensity = 1.0f;
 }
 
-ImFont* ImFontAtlas::AddFontDefault(const ImFontConfig* /*font_cfg*/)
+ImFont* ImFontAtlas::AddFontDefault(const ImFontConfig* font_cfg)
 {
-    return &g_font;
+    const char* name = font_cfg != nullptr && font_cfg->Name[0] != '\0' ? font_cfg->Name : "<default>";
+    return CreateFakeFont(name, 0u);
 }
 
 ImFont* ImFontAtlas::AddFontFromMemoryTTF(
-    void* /*font_data*/, int /*font_data_size*/, float /*size_pixels*/, const ImFontConfig* /*font_cfg*/, const ImWchar* /*glyph_ranges*/)
+    void* font_data, int font_data_size, float size_pixels, const ImFontConfig* font_cfg, const ImWchar* /*glyph_ranges*/)
 {
-    return &g_font;
+    const char* name = font_cfg != nullptr && font_cfg->Name[0] != '\0' ? font_cfg->Name : "font";
+    uint64_t host_font_id = 0u;
+    if (g_ui != nullptr && font_data != nullptr && font_data_size > 0)
+    {
+        host_font_id = g_ui->font_add_from_memory(g_host->user, font_data, static_cast<uint32_t>(font_data_size), size_pixels, name);
+    }
+    return CreateFakeFont(name, host_font_id);
 }
 
 void ImGuiStyle::ScaleAllSizes(float scale_factor)
@@ -479,7 +505,7 @@ ImGuiStyle& GetStyle()
 
 ImFont* GetFont()
 {
-    return &g_font;
+    return g_font_count > 0 ? reinterpret_cast<ImFont*>(g_fonts_storage[g_font_count - 1]) : nullptr;
 }
 
 float GetFontSize()
@@ -502,11 +528,11 @@ void MemFree(void* ptr)
     std::free(ptr);
 }
 
-void PushFont(ImFont* /*font*/, float font_size_base_unscaled)
+void PushFont(ImFont* font, float font_size_base_unscaled)
 {
     if (g_ui != nullptr)
     {
-        g_ui->push_font(g_host->user, font_size_base_unscaled);
+        g_ui->push_font_id(g_host->user, HostFontId(font), font_size_base_unscaled);
     }
 }
 
@@ -615,8 +641,8 @@ bool MenuItem(const char* label, const char* shortcut, bool selected, bool enabl
     {
         return false;
     }
-    int32_t value = selected ? 1 : 0;
-    return g_ui->menu_item(g_host->user, label, shortcut, &value, enabled ? 1 : 0) != 0;
+    const int32_t result = g_ui->menu_item(g_host->user, label, shortcut, selected ? 1 : 0, enabled ? 1 : 0);
+    return (result & 1) != 0;
 }
 
 bool MenuItem(const char* label, const char* shortcut, bool* selected, bool enabled)
@@ -625,13 +651,12 @@ bool MenuItem(const char* label, const char* shortcut, bool* selected, bool enab
     {
         return false;
     }
-    int32_t value = selected != nullptr && *selected ? 1 : 0;
-    const bool clicked = g_ui->menu_item(g_host->user, label, shortcut, selected != nullptr ? &value : nullptr, enabled ? 1 : 0) != 0;
+    const int32_t result = g_ui->menu_item(g_host->user, label, shortcut, selected != nullptr && *selected ? 1 : 0, enabled ? 1 : 0);
     if (selected != nullptr)
     {
-        *selected = value != 0;
+        *selected = (result & 2) != 0;
     }
-    return clicked;
+    return (result & 1) != 0;
 }
 
 bool BeginTooltip()
@@ -684,29 +709,38 @@ bool InvisibleButton(const char* str_id, const ImVec2& size, ImGuiButtonFlags fl
     return g_ui != nullptr && g_ui->invisible_button(g_host->user, str_id, size.x, size.y, static_cast<int32_t>(flags)) != 0;
 }
 
-bool InputText(const char* label, char* buf, size_t buf_size, ImGuiInputTextFlags flags, ImGuiInputTextCallback callback, void* user_data)
+bool InputText(const char* label, char* buf, size_t buf_size, ImGuiInputTextFlags flags, ImGuiInputTextCallback /*callback*/, void* /*user_data*/)
 {
-    if (g_ui == nullptr)
+    if (g_ui == nullptr || buf == nullptr || buf_size == 0)
     {
         return false;
     }
-    void* callback_ptr = nullptr;
-    std::memcpy(&callback_ptr, &callback, sizeof(callback_ptr) < sizeof(callback) ? sizeof(callback_ptr) : sizeof(callback));
-    return g_ui->input_text(g_host->user, label, buf, static_cast<uint32_t>(buf_size), static_cast<int32_t>(flags), callback_ptr, user_data) != 0;
+    const bool changed = g_ui->input_text(g_host->user, label, buf, static_cast<int32_t>(flags)) != 0;
+    uint32_t length = 0u;
+    const char* result = g_ui->input_text_result(g_host->user, &length);
+    if (result != nullptr)
+    {
+        const size_t copy = length < buf_size - 1u ? static_cast<size_t>(length) : buf_size - 1u;
+        std::memcpy(buf, result, copy);
+        buf[copy] = '\0';
+    }
+    return changed;
 }
 
 bool InputText(const char* label, std::string* str, ImGuiInputTextFlags flags, ImGuiInputTextCallback /*callback*/, void* /*user_data*/)
 {
-    if (str == nullptr)
+    if (g_ui == nullptr || str == nullptr)
     {
         return false;
     }
-    flags |= ImGuiInputTextFlags_CallbackResize;
-    if (str->capacity() < 32u)
+    const bool changed = g_ui->input_text(g_host->user, label, str->c_str(), static_cast<int32_t>(flags)) != 0;
+    uint32_t length = 0u;
+    const char* result = g_ui->input_text_result(g_host->user, &length);
+    if (result != nullptr)
     {
-        str->reserve(32u);
+        str->assign(result, static_cast<size_t>(length));
     }
-    return InputText(label, &(*str)[0], str->capacity() + 1u, flags, &InputTextStringCallback, str);
+    return changed;
 }
 
 void Text(const char* fmt, ...)
@@ -798,9 +832,115 @@ bool ImageButton(const char* str_id,
     return g_ui->image_button(g_host->user, str_id, texture_id, image_size.x, image_size.y, uv0.x, uv0.y, uv1.x, uv1.y, bg, tint) != 0;
 }
 
+bool Checkbox(const char* label, bool* v)
+{
+    if (g_ui == nullptr || v == nullptr)
+    {
+        return false;
+    }
+    const distimgui_int_result result = g_ui->checkbox(g_host->user, label, *v ? 1 : 0);
+    *v = result.value != 0;
+    return result.changed != 0;
+}
+
+bool InputFloat(const char* label, float* v, float step, float step_fast, const char* format, ImGuiInputTextFlags flags)
+{
+    if (g_ui == nullptr || v == nullptr)
+    {
+        return false;
+    }
+    const distimgui_float_result result = g_ui->input_float(g_host->user, label, *v, step, step_fast, format, static_cast<int32_t>(flags));
+    *v = result.value;
+    return result.changed != 0;
+}
+
+bool InputInt(const char* label, int* v, int step, int step_fast, ImGuiInputTextFlags flags)
+{
+    if (g_ui == nullptr || v == nullptr)
+    {
+        return false;
+    }
+    const distimgui_int_result result = g_ui->input_int(g_host->user, label, *v, step, step_fast, static_cast<int32_t>(flags));
+    *v = result.value;
+    return result.changed != 0;
+}
+
+bool DragInt(const char* label, int* v, float v_speed, int v_min, int v_max, const char* format, ImGuiSliderFlags flags)
+{
+    if (g_ui == nullptr || v == nullptr)
+    {
+        return false;
+    }
+    const distimgui_int_result result = g_ui->drag_int(g_host->user, label, *v, v_speed, v_min, v_max, format, static_cast<int32_t>(flags));
+    *v = result.value;
+    return result.changed != 0;
+}
+
+bool DragFloat2(const char* label, float* v, float v_speed, float v_min, float v_max, const char* format, ImGuiSliderFlags flags)
+{
+    if (g_ui == nullptr || v == nullptr)
+    {
+        return false;
+    }
+    const distimgui_float4_result result =
+        g_ui->drag_float_n(g_host->user, label, 2, v[0], v[1], 0.0f, 0.0f, v_speed, v_min, v_max, format, static_cast<int32_t>(flags));
+    v[0] = result.value[0];
+    v[1] = result.value[1];
+    return result.changed != 0;
+}
+
+bool DragFloat3(const char* label, float* v, float v_speed, float v_min, float v_max, const char* format, ImGuiSliderFlags flags)
+{
+    if (g_ui == nullptr || v == nullptr)
+    {
+        return false;
+    }
+    const distimgui_float4_result result =
+        g_ui->drag_float_n(g_host->user, label, 3, v[0], v[1], v[2], 0.0f, v_speed, v_min, v_max, format, static_cast<int32_t>(flags));
+    v[0] = result.value[0];
+    v[1] = result.value[1];
+    v[2] = result.value[2];
+    return result.changed != 0;
+}
+
+bool DragFloat4(const char* label, float* v, float v_speed, float v_min, float v_max, const char* format, ImGuiSliderFlags flags)
+{
+    if (g_ui == nullptr || v == nullptr)
+    {
+        return false;
+    }
+    const distimgui_float4_result result =
+        g_ui->drag_float_n(g_host->user, label, 4, v[0], v[1], v[2], v[3], v_speed, v_min, v_max, format, static_cast<int32_t>(flags));
+    v[0] = result.value[0];
+    v[1] = result.value[1];
+    v[2] = result.value[2];
+    v[3] = result.value[3];
+    return result.changed != 0;
+}
+
 bool ColorPicker4(const char* label, float col[4], ImGuiColorEditFlags flags, const float* ref_col)
 {
-    return g_ui != nullptr && g_ui->color_picker4(g_host->user, label, col, static_cast<int32_t>(flags), ref_col) != 0;
+    if (g_ui == nullptr || col == nullptr)
+    {
+        return false;
+    }
+    distimgui_color_rgba value;
+    value.r = col[0];
+    value.g = col[1];
+    value.b = col[2];
+    value.a = col[3];
+    distimgui_color_rgba reference;
+    reference.r = ref_col != nullptr ? ref_col[0] : 0.0f;
+    reference.g = ref_col != nullptr ? ref_col[1] : 0.0f;
+    reference.b = ref_col != nullptr ? ref_col[2] : 0.0f;
+    reference.a = ref_col != nullptr ? ref_col[3] : 0.0f;
+    const distimgui_color_rgba result =
+        g_ui->color_picker4(g_host->user, label, value, static_cast<int32_t>(flags), reference, ref_col != nullptr ? 1 : 0);
+    col[0] = result.r;
+    col[1] = result.g;
+    col[2] = result.b;
+    col[3] = result.a;
+    return true;
 }
 
 void SetItemDefaultFocus()

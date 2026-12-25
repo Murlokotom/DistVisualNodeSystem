@@ -39,7 +39,10 @@ set(DISTVNS_UPSTREAM_SOURCES
     "${DISTVNS_UPSTREAM_DIR}/ThirdParty/jsoncpp/json_reader.cpp"
     "${DISTVNS_UPSTREAM_DIR}/ThirdParty/jsoncpp/json_value.cpp"
     "${DISTVNS_UPSTREAM_DIR}/ThirdParty/jsoncpp/json_writer.cpp")
+file(GLOB_RECURSE DISTVNS_EXECUTION_FLOW_SOURCES "${DISTVNS_UPSTREAM_DIR}/StandardNodes/ExecutionFlowNodes/*.cpp")
+list(APPEND DISTVNS_UPSTREAM_SOURCES ${DISTVNS_EXECUTION_FLOW_SOURCES})
 add_library(distvns_upstream STATIC ${DISTVNS_UPSTREAM_SOURCES})
+target_compile_definitions(distvns_upstream PUBLIC VISUAL_NODE_SYSTEM_BUILD_EXECUTION_FLOW_NODES)
 target_include_directories(distvns_upstream PUBLIC
     "${DISTVNS_UPSTREAM_DIR}"
     "${DISTVNS_UPSTREAM_DIR}/ThirdParty"
@@ -59,9 +62,11 @@ set_target_properties(distvns_upstream PROPERTIES
 # source is compiled or linked here.
 add_library(distimgui_visualnodesystem_plugin SHARED
     plugin.cpp
-    imgui_tunnel_shim.cpp)
+    imgui_tunnel_shim.cpp
+    stb_image_impl.cpp)
 target_include_directories(distimgui_visualnodesystem_plugin PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${PROJECT_SOURCE_DIR}/third_party"
     "${DISTIMGUI_INCLUDE_DIR}"
     "${DISTIMGUICT_IMGUI_INCLUDE_DIR}"
     "${DISTVNS_UPSTREAM_DIR}"

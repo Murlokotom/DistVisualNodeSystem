@@ -159,6 +159,17 @@ int main(int argc, char** argv)
     }
     std::printf("library version: %s\n", VisualNodeSystem::GetVersion().c_str());
 
+    bool found_library_font = false;
+    for (int i = 0; i < ImGui::GetIO().Fonts->Fonts.Size; i++)
+    {
+        const ImFont* font = ImGui::GetIO().Fonts->Fonts[i];
+        if (font != nullptr && std::strcmp(font->GetDebugName(), "VisualNodeSystem") == 0)
+        {
+            found_library_font = true;
+        }
+    }
+    CHECK(found_library_font, "the VisualNodeSystem font is registered in the host atlas");
+
     // Create an area and a small graph through the free functions.
     const int area = VisualNodeSystem::CreateArea();
     CHECK(area >= 1, "CreateArea returns a handle");
@@ -203,6 +214,7 @@ int main(int argc, char** argv)
     std::printf("area frame: hash %08x, vertices %d\n", frame.hash, frame.vertices);
     CHECK(frame.shown, "ShowArea reports success");
     CHECK(frame.vertices > 100, "the node area draws a substantial mesh");
+    CHECK(ImGui::GetPlatformIO().Textures.Size >= 9u, "the host atlas and the built-in icon textures are present");
     CHECK(frame.hash != 0u, "geometry hash");
     const uint32_t base_hash = frame.hash;
     const FrameResult stable = RunFrame(area);
@@ -246,7 +258,28 @@ int main(int argc, char** argv)
     // Disconnect and delete through handles.
     CHECK(VisualNodeSystem::Disconnect(area, 1, 0, 2, 0), "Disconnect");
     CHECK(VisualNodeSystem::GetConnectionCount(area) == 0, "disconnected");
+    int polled_events = 0;
+    int event_type = 0;
+    int event_node = 0;
+    while (VisualNodeSystem::PollEvent(area, &event_type, &event_node))
+    {
+        CHECK(event_type >= 0 && event_type <= 5, "event type in range");
+        polled_events++;
+    }
+    CHECK(polled_events > 0, "node events were queued and polled");
+    CHECK(VisualNodeSystem::GetChangeCount(area) > 0, "change counter advanced");
+    VisualNodeSystem::AddMenuEntry(area, "Custom action", 42);
+    CHECK(VisualNodeSystem::TakeMenuClick(area) == 0, "no menu click before the menu was used");
+    VisualNodeSystem::ClearMenuEntries(area);
+
+    const int standard_node = VisualNodeSystem::CreateNodeByType(area, "ArithmeticAddNode", 520.0f, 120.0f);
+    CHECK(standard_node >= 1, "CreateNodeByType creates a registered standard node");
+    CHECK(VisualNodeSystem::GetNodeCount(area) == 4, "standard node added");
+    CHECK(VisualNodeSystem::CreateNodeByType(area, "NoSuchNodeType", 0.0f, 0.0f) == 0, "unknown node type returns 0");
+    FrameResult standard_frame = RunFrame(area);
+    CHECK(standard_frame.hash != added.hash, "the standard node changes the geometry");
     CHECK(VisualNodeSystem::DeleteNode(third), "DeleteNode");
+    CHECK(VisualNodeSystem::DeleteNode(standard_node), "DeleteNode standard");
     CHECK(VisualNodeSystem::GetNodeCount(area) == 2, "node removed");
     CHECK(!VisualNodeSystem::DeleteNode(third), "deleted node handle is refused");
 

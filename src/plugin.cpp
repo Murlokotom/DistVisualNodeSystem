@@ -1,4 +1,4 @@
-// VisualNodeSystem as an isolated distimgui widget plugin (host services version 5, UI tunnel v2).
+// VisualNodeSystem as an isolated distimgui widget plugin (host services version 5, UI tunnel v3).
 //
 // The unmodified upstream sources (downloaded at configure time from the pinned repository commit)
 // are compiled against the host's Dear ImGui headers for types and enums only; every ImGui call
@@ -11,17 +11,23 @@
 #include "imgui.h"
 #include "imgui_tunnel_shim.h"
 
+#include "StandardNodes/BoundaryNodes/SocketMirrorNode.h"
+#include "VisualNodeFactory.h"
 #include "VisualNodeSystem.h"
 #include "host/distimgui_host.h"
 #include "host/distimgui_plugin.h"
 #include "host/distimgui_ui_tunnel.h"
 #include "sdk/distimgui_sdk.hpp"
+#include "stb_image.h"
 #include "tunnel/distimgui_tunnel.h"
 
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <deque>
+#include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace
@@ -34,22 +40,50 @@ struct NodeRef
     VisNodeSys::FEUUID id;
 };
 
+struct NodeEvent
+{
+    int32_t type = 0;
+    int32_t node = 0;
+};
+
+struct MenuEntry
+{
+    std::string label;
+    int32_t id = 0;
+};
+
+struct AreaSlot
+{
+    VisNodeSys::NodeArea* area = nullptr;
+    std::deque<NodeEvent> events;
+    int32_t changes = 0;
+    std::vector<MenuEntry> menu;
+    int32_t pending_menu_click = 0;
+};
+
 struct PluginState
 {
     const distimgui_host_services* host = nullptr;
-    std::vector<VisNodeSys::NodeArea*> areas;  // area handle = index + 1
-    std::vector<NodeRef> nodes;                // node handle = index + 1
+    std::vector<AreaSlot*> areas;  // area handle = index + 1
+    std::vector<NodeRef> nodes;    // node handle = index + 1
+    std::vector<distimgui_texture_id> textures;
 };
 
 PluginState* g_state = nullptr;
 
-VisNodeSys::NodeArea* AreaFromHandle(int32_t handle)
+AreaSlot* SlotFromHandle(int32_t handle)
 {
     if (g_state == nullptr || handle < 1 || static_cast<std::size_t>(handle) > g_state->areas.size())
     {
         return nullptr;
     }
     return g_state->areas[static_cast<std::size_t>(handle - 1)];
+}
+
+VisNodeSys::NodeArea* AreaFromHandle(int32_t handle)
+{
+    AreaSlot* slot = SlotFromHandle(handle);
+    return slot != nullptr ? slot->area : nullptr;
 }
 
 VisNodeSys::Node* NodeFromHandle(int32_t handle)
@@ -73,11 +107,80 @@ int32_t HandleForNode(VisNodeSys::Node* node, int32_t area_handle)
     {
         return 0;
     }
+    const VisNodeSys::FEUUID id = node->GetID();
+    for (std::size_t i = 0; i < g_state->nodes.size(); i++)
+    {
+        if (g_state->nodes[i].area == area_handle && g_state->nodes[i].id == id)
+        {
+            return static_cast<int32_t>(i + 1);
+        }
+    }
     NodeRef ref;
     ref.area = area_handle;
-    ref.id = node->GetID();
+    ref.id = id;
     g_state->nodes.push_back(ref);
     return static_cast<int32_t>(g_state->nodes.size());
+}
+
+struct IconAccess : public VisNodeSys::SocketMirrorNode
+{
+    static void Reset()
+    {
+        LinkIconTextureID = 0;
+        BrokenLinkIconTextureID = 0;
+        PlusIconTextureID = 0;
+        EditIconTextureID = 0;
+        TrashBinIconTextureID = 0;
+        RenameIconTextureID = 0;
+        ChangeAllowedTypesIconTextureID = 0;
+        SubAreaIconTextureID = 0;
+    }
+};
+
+void ResetIconTextures()
+{
+    IconAccess::Reset();
+}
+
+void SetupTextureLoader(PluginState* state)
+{
+    ResetIconTextures();
+    NODE_CORE.SetTextureLoader(
+        [state](const unsigned char* data, std::size_t size) -> ImTextureID
+        {
+            if (data == nullptr || size == 0u)
+            {
+                return 0;
+            }
+            int width = 0;
+            int height = 0;
+            int components = 0;
+            unsigned char* pixels = stbi_load_from_memory(data, static_cast<int>(size), &width, &height, &components, 4);
+            if (pixels == nullptr || width <= 0 || height <= 0)
+            {
+                if (pixels != nullptr)
+                {
+                    stbi_image_free(pixels);
+                }
+                return 0;
+            }
+            distimgui_texture_desc desc = {};
+            desc.struct_size = sizeof(desc);
+            desc.width = static_cast<uint32_t>(width);
+            desc.height = static_cast<uint32_t>(height);
+            desc.format = DISTIMGUI_TEXTURE_RGBA32;
+            desc.pixels = pixels;
+            desc.pixels_size = static_cast<uint32_t>(width) * static_cast<uint32_t>(height) * 4u;
+            distimgui_texture_id id = 0;
+            const int32_t status = state->host->texture_create(state->host->user, &desc, &id);
+            stbi_image_free(pixels);
+            if (status != 0 || id == 0)
+            {
+                return 0;
+            }
+            state->textures.push_back(id);
+            return static_cast<ImTextureID>(id);
+        });
 }
 
 /* ------------------------------------------------------------------ tunnel argument helpers */
@@ -173,10 +276,22 @@ int32_t AdaptCreateArea(distimgui_arg* /*args*/, uint32_t count, int32_t* result
     {
         return DISTIMGUI_CALL_UNKNOWN_FUNCTION;
     }
-    g_state->areas.push_back(area);
+    const int32_t handle = static_cast<int32_t>(g_state->areas.size()) + 1;
+    AreaSlot* slot = new AreaSlot();
+    slot->area = area;
+    g_state->areas.push_back(slot);
+    area->AddNodeEventCallback(
+        [slot, handle](VisNodeSys::Node* node, VisNodeSys::NODE_EVENT event)
+        {
+            NodeEvent record;
+            record.type = static_cast<int32_t>(event);
+            record.node = node != nullptr ? HandleForNode(node, handle) : 0;
+            slot->events.push_back(record);
+            slot->changes++;
+        });
     if (result != nullptr)
     {
-        *result = static_cast<int32_t>(g_state->areas.size());
+        *result = handle;
     }
     return DISTIMGUI_CALL_OK;
 }
@@ -192,13 +307,16 @@ int32_t AdaptDestroyArea(distimgui_arg* args, uint32_t count, int32_t* /*result*
     {
         return DISTIMGUI_CALL_KIND_MISMATCH;
     }
-    VisNodeSys::NodeArea* area = AreaFromHandle(*handle);
-    if (area == nullptr)
+    AreaSlot* slot = SlotFromHandle(*handle);
+    if (slot == nullptr || slot->area == nullptr)
     {
         return DISTIMGUI_CALL_UNKNOWN_FUNCTION;
     }
     g_state->areas[static_cast<std::size_t>(*handle - 1)] = nullptr;
+    VisNodeSys::NodeArea* area = slot->area;
+    slot->area = nullptr;
     NODE_SYSTEM.DeleteNodeArea(area);
+    delete slot;
     return DISTIMGUI_CALL_OK;
 }
 
@@ -213,13 +331,13 @@ int32_t AdaptShowArea(distimgui_arg* args, uint32_t count, int32_t* result)
     {
         return DISTIMGUI_CALL_KIND_MISMATCH;
     }
-    VisNodeSys::NodeArea* area = AreaFromHandle(*handle);
-    if (area == nullptr)
+    AreaSlot* slot = SlotFromHandle(*handle);
+    if (slot == nullptr || slot->area == nullptr)
     {
         return DISTIMGUI_CALL_UNKNOWN_FUNCTION;
     }
     ImGuiTunnel_BeginFrame();
-    area->Update();
+    slot->area->Update();
     ImGuiTunnel_EndFrame();
     if (result != nullptr)
     {
@@ -362,32 +480,29 @@ int32_t AdaptGetAreaZoom(distimgui_arg* args, uint32_t count, int32_t* /*result*
     return DISTIMGUI_CALL_OK;
 }
 
-#define AREA_BOOL_ACTION(AdapterName, Method)                                 \
-    int32_t AdapterName(distimgui_arg* args, uint32_t count, int32_t* result) \
-    {                                                                         \
-        int32_t* handle = nullptr;                                            \
-        if (count != 1u)                                                      \
-        {                                                                     \
-            return Arity(count, 1u);                                          \
-        }                                                                     \
-        if (!IntArg(args[0], &handle))                                        \
-        {                                                                     \
-            return DISTIMGUI_CALL_KIND_MISMATCH;                              \
-        }                                                                     \
-        VisNodeSys::NodeArea* area = AreaFromHandle(*handle);                 \
-        if (area == nullptr)                                                  \
-        {                                                                     \
-            return DISTIMGUI_CALL_UNKNOWN_FUNCTION;                           \
-        }                                                                     \
-        const bool ok = area->Method();                                       \
-        if (result != nullptr)                                                \
-        {                                                                     \
-            *result = ok ? 1 : 0;                                             \
-        }                                                                     \
-        return DISTIMGUI_CALL_OK;                                             \
+int32_t AdaptCenterView(distimgui_arg* args, uint32_t count, int32_t* result)
+{
+    int32_t* handle = nullptr;
+    if (count != 1u)
+    {
+        return Arity(count, 1u);
     }
-
-AREA_BOOL_ACTION(AdaptCenterView, CenterViewOnAllElements)
+    if (!IntArg(args[0], &handle))
+    {
+        return DISTIMGUI_CALL_KIND_MISMATCH;
+    }
+    VisNodeSys::NodeArea* area = AreaFromHandle(*handle);
+    if (area == nullptr)
+    {
+        return DISTIMGUI_CALL_UNKNOWN_FUNCTION;
+    }
+    const bool ok = area->CenterViewOnAllElements();
+    if (result != nullptr)
+    {
+        *result = ok ? 1 : 0;
+    }
+    return DISTIMGUI_CALL_OK;
+}
 
 #define AREA_VOID_ACTION(AdapterName, Method)                                     \
     int32_t AdapterName(distimgui_arg* args, uint32_t count, int32_t* /*result*/) \
@@ -448,12 +563,16 @@ int32_t AdaptGetAreaJson(distimgui_arg* args, uint32_t count, int32_t* result)
         {                                                                     \
             return DISTIMGUI_CALL_KIND_MISMATCH;                              \
         }                                                                     \
-        VisNodeSys::NodeArea* area = AreaFromHandle(*handle);                 \
-        if (area == nullptr)                                                  \
+        AreaSlot* slot = SlotFromHandle(*handle);                             \
+        if (slot == nullptr || slot->area == nullptr)                         \
         {                                                                     \
             return DISTIMGUI_CALL_UNKNOWN_FUNCTION;                           \
         }                                                                     \
-        const bool ok = area->Method(std::string(text));                      \
+        const bool ok = slot->area->Method(std::string(text));                \
+        if (ok)                                                               \
+        {                                                                     \
+            slot->changes++;                                                  \
+        }                                                                     \
         if (result != nullptr)                                                \
         {                                                                     \
             *result = ok ? 1 : 0;                                             \
@@ -511,6 +630,178 @@ int32_t AdaptGetConnectionCount(distimgui_arg* args, uint32_t count, int32_t* re
     return DISTIMGUI_CALL_OK;
 }
 
+/* ------------------------------------------------------------------ events, menu, change counter */
+
+int32_t AdaptPollEvent(distimgui_arg* args, uint32_t count, int32_t* result)
+{
+    if (count != 3u)
+    {
+        return Arity(count, 3u);
+    }
+    int32_t* handle = nullptr;
+    int32_t* type = nullptr;
+    int32_t* node = nullptr;
+    if (!IntArg(args[0], &handle) || !IntArg(args[1], &type) || !IntArg(args[2], &node))
+    {
+        return DISTIMGUI_CALL_KIND_MISMATCH;
+    }
+    AreaSlot* slot = SlotFromHandle(*handle);
+    if (slot == nullptr)
+    {
+        return DISTIMGUI_CALL_UNKNOWN_FUNCTION;
+    }
+    if (slot->events.empty())
+    {
+        if (result != nullptr)
+        {
+            *result = 0;
+        }
+        return DISTIMGUI_CALL_OK;
+    }
+    const NodeEvent event = slot->events.front();
+    slot->events.pop_front();
+    *type = event.type;
+    *node = event.node;
+    if (result != nullptr)
+    {
+        *result = 1;
+    }
+    return DISTIMGUI_CALL_OK;
+}
+
+int32_t AdaptGetEventCount(distimgui_arg* args, uint32_t count, int32_t* result)
+{
+    int32_t* handle = nullptr;
+    if (count != 1u)
+    {
+        return Arity(count, 1u);
+    }
+    if (!IntArg(args[0], &handle))
+    {
+        return DISTIMGUI_CALL_KIND_MISMATCH;
+    }
+    AreaSlot* slot = SlotFromHandle(*handle);
+    if (slot == nullptr)
+    {
+        return DISTIMGUI_CALL_UNKNOWN_FUNCTION;
+    }
+    if (result != nullptr)
+    {
+        *result = static_cast<int32_t>(slot->events.size());
+    }
+    return DISTIMGUI_CALL_OK;
+}
+
+int32_t AdaptGetChangeCount(distimgui_arg* args, uint32_t count, int32_t* result)
+{
+    int32_t* handle = nullptr;
+    if (count != 1u)
+    {
+        return Arity(count, 1u);
+    }
+    if (!IntArg(args[0], &handle))
+    {
+        return DISTIMGUI_CALL_KIND_MISMATCH;
+    }
+    AreaSlot* slot = SlotFromHandle(*handle);
+    if (slot == nullptr)
+    {
+        return DISTIMGUI_CALL_UNKNOWN_FUNCTION;
+    }
+    if (result != nullptr)
+    {
+        *result = slot->changes;
+    }
+    return DISTIMGUI_CALL_OK;
+}
+
+int32_t AdaptAddMenuEntry(distimgui_arg* args, uint32_t count, int32_t* /*result*/)
+{
+    if (count != 3u)
+    {
+        return Arity(count, 3u);
+    }
+    int32_t* handle = nullptr;
+    const char* label = nullptr;
+    int32_t* id = nullptr;
+    if (!IntArg(args[0], &handle) || !StrArg(args[1], &label) || !IntArg(args[2], &id))
+    {
+        return DISTIMGUI_CALL_KIND_MISMATCH;
+    }
+    AreaSlot* slot = SlotFromHandle(*handle);
+    if (slot == nullptr || slot->area == nullptr)
+    {
+        return DISTIMGUI_CALL_UNKNOWN_FUNCTION;
+    }
+    MenuEntry entry;
+    entry.label = label;
+    entry.id = *id;
+    slot->menu.push_back(entry);
+    if (slot->menu.size() == 1u)
+    {
+        slot->area->SetMainContextMenuFunction(
+            [slot]()
+            {
+                for (std::size_t i = 0; i < slot->menu.size(); i++)
+                {
+                    if (ImGui::MenuItem(slot->menu[i].label.c_str()))
+                    {
+                        slot->pending_menu_click = slot->menu[i].id;
+                    }
+                }
+            });
+    }
+    return DISTIMGUI_CALL_OK;
+}
+
+int32_t AdaptClearMenuEntries(distimgui_arg* args, uint32_t count, int32_t* /*result*/)
+{
+    int32_t* handle = nullptr;
+    if (count != 1u)
+    {
+        return Arity(count, 1u);
+    }
+    if (!IntArg(args[0], &handle))
+    {
+        return DISTIMGUI_CALL_KIND_MISMATCH;
+    }
+    AreaSlot* slot = SlotFromHandle(*handle);
+    if (slot == nullptr)
+    {
+        return DISTIMGUI_CALL_UNKNOWN_FUNCTION;
+    }
+    slot->menu.clear();
+    if (slot->area != nullptr)
+    {
+        slot->area->SetMainContextMenuFunction(nullptr);
+    }
+    return DISTIMGUI_CALL_OK;
+}
+
+int32_t AdaptTakeMenuClick(distimgui_arg* args, uint32_t count, int32_t* result)
+{
+    int32_t* handle = nullptr;
+    if (count != 1u)
+    {
+        return Arity(count, 1u);
+    }
+    if (!IntArg(args[0], &handle))
+    {
+        return DISTIMGUI_CALL_KIND_MISMATCH;
+    }
+    AreaSlot* slot = SlotFromHandle(*handle);
+    if (slot == nullptr)
+    {
+        return DISTIMGUI_CALL_UNKNOWN_FUNCTION;
+    }
+    if (result != nullptr)
+    {
+        *result = slot->pending_menu_click;
+    }
+    slot->pending_menu_click = 0;
+    return DISTIMGUI_CALL_OK;
+}
+
 /* ------------------------------------------------------------------ node adapters */
 
 int32_t AdaptCreateNode(distimgui_arg* args, uint32_t count, int32_t* result)
@@ -527,18 +818,64 @@ int32_t AdaptCreateNode(distimgui_arg* args, uint32_t count, int32_t* result)
     {
         return DISTIMGUI_CALL_KIND_MISMATCH;
     }
-    VisNodeSys::NodeArea* area = AreaFromHandle(*area_handle);
-    if (area == nullptr)
+    AreaSlot* slot = SlotFromHandle(*area_handle);
+    if (slot == nullptr || slot->area == nullptr)
     {
         return DISTIMGUI_CALL_UNKNOWN_FUNCTION;
     }
     VisNodeSys::Node* node = new VisNodeSys::Node();
     node->SetName(name);
     node->SetPosition(ImVec2(*x, *y));
-    if (!area->AddNode(node))
+    if (!slot->area->AddNode(node))
     {
         return DISTIMGUI_CALL_UNKNOWN_FUNCTION;
     }
+    slot->changes++;
+    if (result != nullptr)
+    {
+        *result = HandleForNode(node, *area_handle);
+    }
+    return DISTIMGUI_CALL_OK;
+}
+
+int32_t AdaptCreateNodeByType(distimgui_arg* args, uint32_t count, int32_t* result)
+{
+    if (count != 4u)
+    {
+        return Arity(count, 4u);
+    }
+    int32_t* area_handle = nullptr;
+    const char* type = nullptr;
+    float* x = nullptr;
+    float* y = nullptr;
+    if (!IntArg(args[0], &area_handle) || !StrArg(args[1], &type) || !FloatArg(args[2], &x) || !FloatArg(args[3], &y))
+    {
+        return DISTIMGUI_CALL_KIND_MISMATCH;
+    }
+    AreaSlot* slot = SlotFromHandle(*area_handle);
+    if (slot == nullptr || slot->area == nullptr)
+    {
+        return DISTIMGUI_CALL_UNKNOWN_FUNCTION;
+    }
+    VisNodeSys::Node* node = NODE_FACTORY.CreateNode(type);
+    if (node == nullptr)
+    {
+        if (result != nullptr)
+        {
+            *result = 0;
+        }
+        return DISTIMGUI_CALL_OK;
+    }
+    node->SetPosition(ImVec2(*x, *y));
+    if (!slot->area->AddNode(node))
+    {
+        if (result != nullptr)
+        {
+            *result = 0;
+        }
+        return DISTIMGUI_CALL_OK;
+    }
+    slot->changes++;
     if (result != nullptr)
     {
         *result = HandleForNode(node, *area_handle);
@@ -562,12 +899,16 @@ int32_t AdaptDeleteNode(distimgui_arg* args, uint32_t count, int32_t* result)
         return DISTIMGUI_CALL_UNKNOWN_FUNCTION;
     }
     const NodeRef ref = g_state->nodes[static_cast<std::size_t>(*handle - 1)];
-    VisNodeSys::NodeArea* area = AreaFromHandle(ref.area);
-    VisNodeSys::Node* node = area != nullptr ? area->GetNodeByID(ref.id) : nullptr;
+    AreaSlot* slot = SlotFromHandle(ref.area);
+    VisNodeSys::Node* node = slot != nullptr && slot->area != nullptr ? slot->area->GetNodeByID(ref.id) : nullptr;
     bool ok = false;
-    if (area != nullptr && node != nullptr)
+    if (slot != nullptr && slot->area != nullptr && node != nullptr)
     {
-        ok = area->Delete(node);
+        ok = slot->area->Delete(node);
+        if (ok)
+        {
+            slot->changes++;
+        }
     }
     if (result != nullptr)
     {
@@ -772,15 +1113,19 @@ int32_t AdaptConnectLike(distimgui_arg* args, uint32_t count, int32_t* result, b
     {
         return DISTIMGUI_CALL_KIND_MISMATCH;
     }
-    VisNodeSys::NodeArea* area = AreaFromHandle(*area_handle);
+    AreaSlot* slot = SlotFromHandle(*area_handle);
     VisNodeSys::Node* out = NodeFromHandle(*out_node);
     VisNodeSys::Node* in = NodeFromHandle(*in_node);
-    if (area == nullptr || out == nullptr || in == nullptr || *out_socket < 0 || *in_socket < 0)
+    if (slot == nullptr || slot->area == nullptr || out == nullptr || in == nullptr || *out_socket < 0 || *in_socket < 0)
     {
         return DISTIMGUI_CALL_UNKNOWN_FUNCTION;
     }
-    const bool ok = connect ? area->TryToConnect(out, static_cast<std::size_t>(*out_socket), in, static_cast<std::size_t>(*in_socket))
-                            : area->TryToDisconnect(out, static_cast<std::size_t>(*out_socket), in, static_cast<std::size_t>(*in_socket));
+    const bool ok = connect ? slot->area->TryToConnect(out, static_cast<std::size_t>(*out_socket), in, static_cast<std::size_t>(*in_socket))
+                            : slot->area->TryToDisconnect(out, static_cast<std::size_t>(*out_socket), in, static_cast<std::size_t>(*in_socket));
+    if (ok)
+    {
+        slot->changes++;
+    }
     if (result != nullptr)
     {
         *result = ok ? 1 : 0;
@@ -853,8 +1198,9 @@ const uint32_t kBuf[] = {DISTIMGUI_ARG_BUF};
 const uint32_t kIntFloatFloat[] = {DISTIMGUI_ARG_INT, DISTIMGUI_ARG_FLOAT, DISTIMGUI_ARG_FLOAT};
 const uint32_t kIntStrFloatFloat[] = {DISTIMGUI_ARG_INT, DISTIMGUI_ARG_STR, DISTIMGUI_ARG_FLOAT, DISTIMGUI_ARG_FLOAT};
 const uint32_t kIntStrStrInt[] = {DISTIMGUI_ARG_INT, DISTIMGUI_ARG_STR, DISTIMGUI_ARG_STR, DISTIMGUI_ARG_INT};
-const uint32_t kConnect[] = {DISTIMGUI_ARG_INT, DISTIMGUI_ARG_INT, DISTIMGUI_ARG_INT, DISTIMGUI_ARG_INT, DISTIMGUI_ARG_INT};
 const uint32_t kIntIntInt[] = {DISTIMGUI_ARG_INT, DISTIMGUI_ARG_INT, DISTIMGUI_ARG_INT};
+const uint32_t kIntStrInt[] = {DISTIMGUI_ARG_INT, DISTIMGUI_ARG_STR, DISTIMGUI_ARG_INT};
+const uint32_t kConnect[] = {DISTIMGUI_ARG_INT, DISTIMGUI_ARG_INT, DISTIMGUI_ARG_INT, DISTIMGUI_ARG_INT, DISTIMGUI_ARG_INT};
 
 const distimgui_tunnel_entry kEntries[] = {
     {"CreateArea", 0u, 0u, 1u, nullptr, &AdaptCreateArea},
@@ -876,7 +1222,14 @@ const distimgui_tunnel_entry kEntries[] = {
     {"LoadAreaFromFile", 2u, 2u, 1u, kIntStr, &AdaptLoadAreaFromFile},
     {"GetNodeCount", 1u, 1u, 1u, kNone, &AdaptGetNodeCount},
     {"GetConnectionCount", 1u, 1u, 1u, kNone, &AdaptGetConnectionCount},
+    {"PollEvent", 3u, 3u, 1u, kIntIntInt, &AdaptPollEvent},
+    {"GetEventCount", 1u, 1u, 1u, kNone, &AdaptGetEventCount},
+    {"GetChangeCount", 1u, 1u, 1u, kNone, &AdaptGetChangeCount},
+    {"AddMenuEntry", 3u, 3u, 0u, kIntStrInt, &AdaptAddMenuEntry},
+    {"ClearMenuEntries", 1u, 1u, 0u, kNone, &AdaptClearMenuEntries},
+    {"TakeMenuClick", 1u, 1u, 1u, kNone, &AdaptTakeMenuClick},
     {"CreateNode", 4u, 4u, 1u, kIntStrFloatFloat, &AdaptCreateNode},
+    {"CreateNodeByType", 4u, 4u, 1u, kIntStrFloatFloat, &AdaptCreateNodeByType},
     {"DeleteNode", 1u, 1u, 1u, kNone, &AdaptDeleteNode},
     {"SetNodeName", 2u, 2u, 0u, kIntStr, &AdaptSetNodeName},
     {"GetNodeName", 2u, 2u, 1u, kIntBuf, &AdaptGetNodeName},
@@ -923,15 +1276,16 @@ int32_t PluginInit(const distimgui_host_services* host, void** out_state, const 
     if (host->version < 5u || host->struct_size < sizeof(distimgui_host_services) || ui == nullptr || ui->struct_size < sizeof(distimgui_ui_tunnel) ||
         ui->version < DISTIMGUI_UI_TUNNEL_VERSION || ui->get_frame_state == nullptr || ui->set_want_capture_mouse == nullptr ||
         ui->begin_window == nullptr || ui->end_window == nullptr || ui->begin_child == nullptr || ui->end_child == nullptr ||
-        ui->input_text == nullptr || ui->menu_item == nullptr || ui->begin_menu == nullptr || ui->draw_rect_filled == nullptr ||
-        ui->draw_line == nullptr || ui->draw_polyline == nullptr || ui->draw_channels_split == nullptr || ui->draw_channels_merge == nullptr ||
-        ui->calc_text_size == nullptr || ui->is_key_down == nullptr || ui->push_clip_rect == nullptr || ui->pop_clip_rect == nullptr ||
-        ui->get_style == nullptr || ui->push_font == nullptr || ui->pop_font == nullptr || host->io_get_clipboard == nullptr ||
-        host->io_set_clipboard == nullptr)
+        ui->input_text == nullptr || ui->input_text_result == nullptr || ui->menu_item == nullptr || ui->begin_menu == nullptr ||
+        ui->draw_rect_filled == nullptr || ui->draw_line == nullptr || ui->draw_polyline == nullptr || ui->draw_channels_split == nullptr ||
+        ui->draw_channels_merge == nullptr || ui->calc_text_size == nullptr || ui->is_key_down == nullptr || ui->push_clip_rect == nullptr ||
+        ui->pop_clip_rect == nullptr || ui->get_style == nullptr || ui->push_font_id == nullptr || ui->font_add_from_memory == nullptr ||
+        ui->pop_font == nullptr || host->io_get_clipboard == nullptr || host->io_set_clipboard == nullptr || host->texture_create == nullptr ||
+        host->texture_destroy == nullptr)
     {
         if (out_reason != nullptr)
         {
-            *out_reason = "host services version 5 with UI tunnel version 2 are required";
+            *out_reason = "host services version 5 with UI tunnel version 3 are required";
         }
         return DISTIMGUI_PLUGIN_UNSUPPORTED;
     }
@@ -954,6 +1308,7 @@ int32_t PluginInit(const distimgui_host_services* host, void** out_state, const 
         return DISTIMGUI_PLUGIN_ERROR;
     }
     NODE_SYSTEM.Initialize();
+    SetupTextureLoader(state);
     *out_state = state;
     return DISTIMGUI_PLUGIN_OK;
 }
@@ -966,8 +1321,26 @@ void PluginShutdown(void* state_ptr)
         return;
     }
     NODE_SYSTEM.Clear();
+    for (std::size_t i = 0; i < state->areas.size(); i++)
+    {
+        delete state->areas[i];
+    }
     state->areas.clear();
     state->nodes.clear();
+    for (distimgui_texture_id texture : state->textures)
+    {
+        if (state->host != nullptr && state->host->texture_destroy != nullptr)
+        {
+            state->host->texture_destroy(state->host->user, texture);
+        }
+    }
+    state->textures.clear();
+    ResetIconTextures();
+    NODE_CORE.SetTextureLoader(std::function<ImTextureID(const unsigned char*, std::size_t)>());
+    if (g_host != nullptr && g_host->ui != nullptr && g_host->ui->input_text_clear != nullptr)
+    {
+        g_host->ui->input_text_clear(g_host->user);
+    }
     delete state;
     g_state = nullptr;
     g_host = nullptr;
@@ -982,7 +1355,7 @@ const char* PluginManifest()
         m.services(5, 5)
             .capability("widgets", "true")
             .capability("node_editor", "true")
-            .capability("ui_tunnel", "2")
+            .capability("ui_tunnel", "3")
             .requirement("host_services", "5")
             .widget("visualnodesystem", "CreateArea", "", 0, 0, "int", "Creates a node area inside the plugin; returns its handle")
             .widget("visualnodesystem", "DestroyArea", "int", 1, 1, "void", "Destroys a node area")
@@ -1003,7 +1376,14 @@ const char* PluginManifest()
             .widget("visualnodesystem", "LoadAreaFromFile", "int,str", 2, 2, "int", "Loads the area from a file")
             .widget("visualnodesystem", "GetNodeCount", "int", 1, 1, "int", "Number of nodes in the area")
             .widget("visualnodesystem", "GetConnectionCount", "int", 1, 1, "int", "Number of connections in the area")
+            .widget("visualnodesystem", "PollEvent", "int,int,int", 3, 3, "int", "Pops the next node event (type, node handle)")
+            .widget("visualnodesystem", "GetEventCount", "int", 1, 1, "int", "Queued node events for the area")
+            .widget("visualnodesystem", "GetChangeCount", "int", 1, 1, "int", "Monotonic change counter for the area")
+            .widget("visualnodesystem", "AddMenuEntry", "int,str,int", 3, 3, "void", "Adds an entry to the main context menu")
+            .widget("visualnodesystem", "ClearMenuEntries", "int", 1, 1, "void", "Removes all main context menu entries")
+            .widget("visualnodesystem", "TakeMenuClick", "int", 1, 1, "int", "Returns and clears the last clicked menu entry id")
             .widget("visualnodesystem", "CreateNode", "int,str,float,float", 4, 4, "int", "Creates a generic node at (x, y); returns its handle")
+            .widget("visualnodesystem", "CreateNodeByType", "int,str,float,float", 4, 4, "int", "Creates a registered node type at (x, y)")
             .widget("visualnodesystem", "DeleteNode", "int", 1, 1, "int", "Deletes a node")
             .widget("visualnodesystem", "SetNodeName", "int,str", 2, 2, "void", "Sets the node title")
             .widget("visualnodesystem", "GetNodeName", "int,buf", 2, 2, "int", "Copies the node title into a caller buffer")

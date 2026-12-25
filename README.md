@@ -29,17 +29,38 @@ extends the tunnel instead of embedding a copy of Dear ImGui:
 - fake `ImGuiContext` / `ImGuiWindow` / `ImGuiIO` / `ImFontAtlas` storage is filled from
   `get_frame_state` at frame start and after every host window transition. Host windows are mapped
   by ID to fake `ImGuiWindow` objects so `HoveredWindow`, current window and `MouseDownIn` compare
-  correctly. A fake atlas exposes one font named `VisualNodeSystem`, so the upstream font loader
-  sees its font and `PushFont(size)` / `PopFont()` change the host's font size through the tunnel
-  (the upstream embedded font data is not needed); icons (texture loader) are not registered and
-  `ImGui::ImageButton` with texture id 0 falls back to a host button.
+  correctly;
+- fonts: the upstream embedded base64 font is decoded by the unmodified upstream code and handed to
+  the shim's `ImFontAtlas::AddFontFromMemoryTTF`, which registers the bytes in the host atlas through
+  `font_add_from_memory` (the host copies them) and returns an opaque font id. `PushFont(font, size)`
+  / `PopFont()` push that host font at the requested size, so the editor renders with the real
+  VisualNodeSystem font;
+- icons: `NodeCore::SetTextureLoader` is connected to a plugin loader that decodes the built-in PNG
+  icons with vendored `stb_image.h` (`third_party/stb_image.h`) and creates them through the host's
+  `texture_create`; the returned host texture handle is used by `Image`/`ImageButton` (the host UI
+  tunnel resolves it to the host `ImTextureRef`); the textures are released on shutdown;
+- standard execution-flow nodes are compiled in (`VISUAL_NODE_SYSTEM_BUILD_EXECUTION_FLOW_NODES`), so
+  `NodeSystem::Initialize()` registers the upstream standard node types in the NodeFactory and the
+  default context menu offers them.
 
 The tunnel module `visualnodesystem` exposes free functions instead of classes: `CreateArea`,
 `ShowArea`, `SetAreaName`, `SetAreaZoom`, `GetAreaJson`/`LoadAreaJson`, `CreateNode`,
-`AddSocket`, `Connect`, `Disconnect`, `GetNodeCount`, `GetConnectionCount`, ... Node areas and
-nodes are integer handles; all objects (`NodeSystem`, `NodeArea`, `Node`, `NodeSocket`, contexts)
-and all memory stay inside the plugin. The plugin links its C++ runtime statically, exports only
-`distimgui_plugin_export_v1`, and imports no `imgui`/`dist_imgui` library.
+`CreateNodeByType`, `AddSocket`, `Connect`, `Disconnect`, `GetNodeCount`, `GetConnectionCount`,
+`PollEvent`/`GetEventCount`/`GetChangeCount`, `AddMenuEntry`/`ClearMenuEntries`/`TakeMenuClick`, ...
+Node areas and nodes are integer handles; all objects (`NodeSystem`, `NodeArea`, `Node`,
+`NodeSocket`, contexts) and all memory stay inside the plugin.
+
+Node events are queued by the plugin's own `AddNodeEventCallback` and polled by the host
+(`PollEvent(area, &type, &node)`, `GetEventCount`, `GetChangeCount`). The main context menu is
+data-driven: the host registers entries with `AddMenuEntry(area, label, id)`, the plugin draws them
+through the host ImGui tunnel and reports a click via `TakeMenuClick`. No C++ `std::function`
+crosses the C ABI.
+
+The same plugin runs in the distimgui **broker process**: the UI tunnel is proxied over IPC
+(`UI_CALL`/`UI_REPLY` in the broker shared memory, 1 MiB block) so every Dear ImGui call made inside
+the broker process is executed on the host's context; clipboard and textures use the broker
+INTERACT channel. `tests/broker_area` exercises the whole path. The plugin links its C++ runtime
+statically, exports only `distimgui_plugin_export_v1`, and imports no `imgui`/`dist_imgui` library.
 
 ## Layout
 
@@ -47,7 +68,9 @@ and all memory stay inside the plugin. The plugin links its C++ runtime statical
 include/distimgui_visualnodesystem/visualnodesystem.hpp   host-side ImGui-like API (header-only)
 src/plugin.cpp                                            plugin export and tunnel adapters
 src/imgui_tunnel_shim.cpp/.h                              ImGui:: adapter over the host UI tunnel
-tests/area_smoke/                                         host test: graph, render, zoom, JSON round-trip
+third_party/stb_image.h                                   vendored single-header PNG decoder (MIT/public domain)
+tests/area_smoke/                                         host test: graph, render, zoom, events, font, icons, JSON
+tests/broker_area/                                        the same plugin rendered through the broker process
 examples/editor_demo/                                     interactive GLFW + OpenGL 3 demo
 cmake/VendorVisualNodeSystem.cmake                        pinned download of the upstream sources
 tools/check_isolated.py                                   import/dependency check for the plugin binary
@@ -108,8 +131,9 @@ lists all tunnel widgets and signatures (`distimgui_loader_plugin_manifest`).
 
 | Test | What it proves |
 |---|---|
-| `area_smoke` | the plugin is refused on host services v4 and loads on v5; the library version is reported; area/node/socket/connection handles work; the area renders into the host draw list through the UI tunnel (hash `6ce2e326`, 160338 vertices); the frame is stable; zoom changes the geometry; a new node changes it; JSON round-trip restores nodes and connections; disconnect/delete destroy handles; shutdown leaves the host running |
+| `area_smoke` | the plugin is refused on host services v4 and loads on v5; the VisualNodeSystem font is registered in the host atlas and the 8 built-in icon textures are created through the host; area/node/socket/connection handles work; the area renders into the host draw list through the UI tunnel (hash `7b9432b2`, 160338 vertices); the frame is stable; zoom and new nodes change it; `CreateNodeByType("ArithmeticAddNode")` works; JSON round-trip restores nodes and connections; events are queued and polled; the change counter advances; menu entries register; disconnect/delete destroy handles; shutdown leaves the host running |
 | `area_no_host_imports` | the plugin binary depends on no `imgui`, `dist_imgui` or host library |
+| `area_broker` | the plugin runs in `distimgui_broker.exe`: calls, node events and UI tunnel traffic go over shared memory; a 3-node graph renders in the broker process (hash `1a55981a`, 160562 vertices) and stays stable; change counter and event write-back work; the host keeps running |
 
 ## Updating upstream
 

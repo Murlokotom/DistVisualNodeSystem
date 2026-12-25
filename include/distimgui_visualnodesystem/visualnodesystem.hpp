@@ -228,6 +228,15 @@ inline int CreateNode(int area, const char* name, float x, float y)
     return call.exec(&node) == DISTIMGUI_CALL_OK ? node : 0;
 }
 
+/** Creates a node registered in the upstream NodeFactory (standard execution-flow nodes). Returns 0 when unknown. */
+inline int CreateNodeByType(int area, const char* type, float x, float y)
+{
+    distimgui::client::Call call("visualnodesystem", "CreateNodeByType");
+    call.i(&area).str(type != nullptr ? type : "").f(&x).f(&y);
+    int node = 0;
+    return call.exec(&node) == DISTIMGUI_CALL_OK ? node : 0;
+}
+
 inline bool DeleteNode(int node)
 {
     distimgui::client::Call call("visualnodesystem", "DeleteNode");
@@ -321,6 +330,62 @@ inline bool IsConnectedNodes(int area, int first_node, int second_node)
     call.i(&area).i(&first_node).i(&second_node);
     int ok = 0;
     return call.exec(&ok) == DISTIMGUI_CALL_OK && ok != 0;
+}
+
+/* ------------------------------------------------------------------ events, context menu, change counter */
+
+/** Pops the next node event (NODE_EVENT: 0 removed, 1 destroyed, 2/3 before/after connected, 4/5 before/after
+ * disconnected) into *type and *node (a node handle, 0 when unknown). Returns true when an event was popped. */
+inline bool PollEvent(int area, int* type, int* node)
+{
+    int fallback = 0;
+    int* out_type = type != nullptr ? type : &fallback;
+    int* out_node = node != nullptr ? node : &fallback;
+    distimgui::client::Call call("visualnodesystem", "PollEvent");
+    call.i(&area).i(out_type).i(out_node);
+    int popped = 0;
+    return call.exec(&popped) == DISTIMGUI_CALL_OK && popped != 0;
+}
+
+inline int GetEventCount(int area)
+{
+    distimgui::client::Call call("visualnodesystem", "GetEventCount");
+    call.i(&area);
+    int count = 0;
+    return call.exec(&count) == DISTIMGUI_CALL_OK ? count : 0;
+}
+
+/** Monotonic counter of node events and mutations of the area. */
+inline int GetChangeCount(int area)
+{
+    distimgui::client::Call call("visualnodesystem", "GetChangeCount");
+    call.i(&area);
+    int count = 0;
+    return call.exec(&count) == DISTIMGUI_CALL_OK ? count : 0;
+}
+
+/** Adds an entry to the area's main context menu; a click is reported by TakeMenuClick with this id. */
+inline void AddMenuEntry(int area, const char* label, int id)
+{
+    distimgui::client::Call call("visualnodesystem", "AddMenuEntry");
+    call.i(&area).str(label != nullptr ? label : "").i(&id);
+    call.exec();
+}
+
+inline void ClearMenuEntries(int area)
+{
+    distimgui::client::Call call("visualnodesystem", "ClearMenuEntries");
+    call.i(&area);
+    call.exec();
+}
+
+/** Returns the id of the last clicked main context menu entry and clears it (0 when none). */
+inline int TakeMenuClick(int area)
+{
+    distimgui::client::Call call("visualnodesystem", "TakeMenuClick");
+    call.i(&area);
+    int id = 0;
+    return call.exec(&id) == DISTIMGUI_CALL_OK ? id : 0;
 }
 
 inline std::string GetVersion()

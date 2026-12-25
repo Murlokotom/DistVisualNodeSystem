@@ -71,18 +71,50 @@ and maps each free function to one tunnel call; string outputs go into a caller 
 (`ReadString` retries once with a heap buffer sized from the returned length, and integer
 arguments live in a vector that outlives `exec()`).
 
+## Implemented after the first version
+
+- **Font registration**: `ImFontAtlas::AddFontFromMemoryTTF` forwards the decoded upstream font
+  bytes to the host (`font_add_from_memory`, host copies them into its own storage and adds them
+  with `FontDataOwnedByAtlas=false`); `PushFont(font, size)` pushes the mapped host font id at the
+  requested size. `AddFontDefault` creates a fake entry mapped to the host's current font.
+- **Icons**: `third_party/stb_image.h` (vendored single header, commit pinned in
+  `third_party/VENDOR-stb_image.md`) decodes the 8 built-in PNGs in the plugin's
+  `NodeCore::SetTextureLoader`; each becomes a host texture via `texture_create`, and the UI tunnel
+  `image`/`image_button` now take a `distimgui_texture_id` and resolve it to the host
+  `ImTextureRef`. Textures are destroyed and icon slots reset on shutdown.
+- **Execution-flow nodes**: all upstream `StandardNodes/ExecutionFlowNodes/**` sources are compiled
+  and `VISUAL_NODE_SYSTEM_BUILD_EXECUTION_FLOW_NODES` is defined; `CreateNodeByType(area, type, x, y)`
+  creates registered node types through `NodeFactory`. New standard widgets needed by the nodes
+  (`Checkbox`, `InputFloat`, `InputInt`, `DragInt`, `DragFloat2/3/4`) are value-based UI tunnel
+  calls.
+- **Events, change counter, context menu**: each area owns an event queue fed by
+  `NodeArea::AddNodeEventCallback`; `PollEvent`, `GetEventCount`, `GetChangeCount` expose it.
+  The main context menu is data-driven: `AddMenuEntry`/`ClearMenuEntries` register entries, the
+  plugin installs a `SetMainContextMenuFunction` lambda that draws them through the tunnel and
+  records clicks for `TakeMenuClick`.
+- **Value-based calls (UI tunnel version 3)**: `menu_item` takes/returns selection bits,
+  `color_picker4` takes and returns RGBA structs, `input_text` uses a host-owned buffer
+  (`input_text` / `input_text_result` / `input_text_clear`) so no plugin callback or buffer pointer
+  crosses the boundary, and the input widgets above use result structs. `get_style` and
+  `draw_polyline` remain pointer-based in-process, and are serialized as blobs by the broker.
+- **Broker UI tunnel**: `src/broker` ships a second UI tunnel implementation whose 123 functions
+  send `UI_CALL`/`UI_REPLY` messages through the broker shared memory (1 MiB block); the host
+  `src/broker_client/ui_dispatch.cpp` executes them on its own ImGui context. Clipboard uses new
+  broker INTERACT ops. `tests/broker_area` renders a graph in the broker process and passes
+  (`hash 1a55981a`, 160562 vertices, 3 frames). Performance in the debug build is about 0.5 s per
+  frame because each Dear ImGui call is one synchronous IPC round trip; batching draw commands
+  would be the next optimisation.
+
 ## Limits
 
-- Requires host services v5 with UI tunnel version 2; older hosts refuse the plugin with a reason.
-- The plugin passes a few plugin pointers to the host for the duration of a call (`InputText`
-  buffer and resize callback, `ColorPicker4` colour array, `menu_item` selected int). This works
-  in-process, which is where an isolated plugin runs; the broker process has no UI tunnel yet.
-- The upstream execution-flow nodes module (`VISUAL_NODE_SYSTEM_BUILD_EXECUTION_FLOW_NODES`, OFF by
-  default upstream) is not compiled; generic nodes and sockets, boundary/link/sub-area code,
-  serialization and default context menus (group comments, rename/delete/connections) are.
-- The upstream embedded font is not loaded; text uses the host's font at the requested sizes.
-  Built-in icon textures are not loaded (no texture loader callback across the C ABI).
-- Fake window pool holds up to 16 host windows (enough for an area, its child window and a few
-  popups/menus in one frame).
-- Callbacks that take/return library C++ types (node event callbacks, main context menu callback,
-  texture loaders) are not exposed in this version.
+- Requires host services v5 with UI tunnel version 3; older hosts refuse the plugin with a reason.
+- Broker text buffers are bounded: `draw_text`, `text_unformatted`, window/menu titles and `InputText`
+  initial text pass through a 512-byte field (edited text returns up to 4095 bytes); very long
+  strings are truncated in broker mode.
+- `begin_popup_modal` ignores its `p_open` flag in broker mode (passes null to the host).
+- Host-defined custom `Node` subclasses (with a virtual `Draw()`) still cannot cross the C ABI;
+  the plugin offers generic nodes, all upstream standard execution-flow nodes, sockets,
+  connections, comments, sub-areas, link nodes, serialization, events and data-driven menus.
+- Fake window pool holds up to 16 host windows per frame.
+- The upstream execution-flow execute callback (`ExecuteNodeNetwork`) runs inside the plugin; the
+  host can drive it only through future tunnel functions.
