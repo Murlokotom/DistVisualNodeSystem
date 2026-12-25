@@ -1,0 +1,14 @@
+﻿# Build directories
+build/
+install/
+out/
+# Editor/IDE files
+.vscode/
+*.user
+*.swp
+# Runtime artifacts
+*.exe
+*.dll
+*.lib
+*.pdb
+__pycache__/
