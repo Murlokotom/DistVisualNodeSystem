@@ -5,7 +5,7 @@
  *
  * The plugin uses the unmodified sources of https://github.com/Azzinoth/VisualNodeSystem (downloaded
  * at configure time from a pinned commit) and talks to the host only through the C ABI from
- * distimgui and the UI tunnel of host services version 5 (UI tunnel version 2): no Dear ImGui source
+ * distimgui and the UI tunnel of host services version 5 (UI tunnel version 4): no Dear ImGui source
  * is compiled into the plugin.
  *
  * This header is the host-side abstraction layer: the library's classes (NodeSystem, NodeArea, Node,

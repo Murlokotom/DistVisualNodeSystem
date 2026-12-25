@@ -9,7 +9,7 @@ The upstream sources are **downloaded unmodified at configure time** from a pinn
 `6fbb40dc5d37d15a8d1a62e6947e8c3df541749f1bcf8959ba39ed59cb7a5a56`) and are not committed here.
 They are compiled against the host's Dear ImGui headers for types and enums only; the plugin
 replaces the Dear ImGui API with a tunnel adapter (`src/imgui_tunnel_shim.cpp`) that forwards every
-call to the host through `distimgui_ui_tunnel` (host services version 5, UI tunnel version 2). No
+call to the host through `distimgui_ui_tunnel` (host services version 5, UI tunnel version 4). No
 Dear ImGui source is compiled into or linked into the plugin.
 
 ## How it works
@@ -57,7 +57,7 @@ through the host ImGui tunnel and reports a click via `TakeMenuClick`. No C++ `s
 crosses the C ABI.
 
 The same plugin runs in the distimgui **broker process**: the UI tunnel is proxied over IPC
-(`UI_CALL`/`UI_REPLY` in the broker shared memory, 1 MiB block) so every Dear ImGui call made inside
+(`UI_CALL`/`UI_REPLY` in the broker shared memory, 8 MiB block, broker protocol v3) so every Dear ImGui call made inside
 the broker process is executed on the host's context; clipboard and textures use the broker
 INTERACT channel. `tests/broker_area` exercises the whole path. The plugin links its C++ runtime
 statically, exports only `distimgui_plugin_export_v1`, and imports no `imgui`/`dist_imgui` library.
@@ -79,7 +79,10 @@ tools/check_isolated.py                                   import/dependency chec
 ## Building
 
 Requirements: the same toolchain as distimgui (Windows MinGW-w64 UCRT64 GCC 16+ / Clang 23+, CMake
-4.5+, Ninja) and an installed distimgui with host services v5 and **UI tunnel version 2**.
+4.5+, Ninja) and an installed distimgui with host services v5 and **UI tunnel version 4**.
+
+The complete usage guide (host-side API, an example for every function, tunnel notes and broker
+calls) is in [`doc/usage.md`](doc/usage.md).
 
 ```bash
 # in the distimgui checkout

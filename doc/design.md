@@ -14,10 +14,10 @@ what `-Wl,--no-undefined` asks for) and forwards it to the host through `distimg
 UI tunnel of host services version 5. No Dear ImGui source is compiled into or linked into the
 plugin, and the plugin's import table has no `imgui` or `dist_imgui` entry.
 
-## UI tunnel version 2
+## UI tunnel extensions
 
 VisualNodeSystem uses more Dear ImGui surface than the text editor, so the UI tunnel was extended
-with appended fields and functions (version 2, still inside host services version 5):
+with appended fields and functions (first in version 2, still inside host services version 5):
 
 - frame state: mouse position/delta/wheel/clicked/released/clicked positions, `WantTextInput`,
   current and hovered window IDs, window position and size, in addition to the v1 fields;
@@ -45,15 +45,15 @@ clipping.
 - `ImGuiIO` fields are filled from the frame state; `InputQueueCharacters` comes from the queued
   UTF-8 text; `ImDrawList::_Path` and the clip stack are local `ImVector`s managed by the shim
   (`MemAlloc`/`MemFree` use `malloc`/`free`).
-- Fonts: the shim exposes a fake `ImFontAtlas` containing one fake `ImFont` whose debug name is
-  `VisualNodeSystem`. The upstream `NodeCore::InitializeFonts()` looks for that name, finds it and
-  does not load its embedded base64 font; `PushFont(font, size)` ignores the font pointer and asks
-  the host to change the font size, `PopFont` restores it. `AddFontDefault` and
-  `AddFontFromMemoryTTF` are stubs returning the fake font so the dead path links.
+- Fonts: the shim exposes a fake `ImFontAtlas`; `AddFontFromMemoryTTF` registers the decoded
+  upstream font in the host atlas (`font_add_from_memory`) and returns a fake `ImFont` mapped to the
+  host font id, `PushFont(font, size)` / `PopFont` push and pop that host font. `AddFontDefault`
+  maps to the host's current font.
 - `ImGuiStyle` is a raw structure copied from the host with `get_style`; `ScaleAllSizes` is
   implemented in the shim because the upstream node area scales a style copy with the zoom.
-- Texture loader / icons: the plugin does not call `NodeCore::SetTextureLoader`; icon texture IDs
-  stay 0, `Image` becomes a `Dummy` and `ImageButton` with id 0 becomes a host `Button`.
+- Texture loader / icons: the plugin calls `NodeCore::SetTextureLoader`; the built-in PNG icons are
+  decoded with the vendored `stb_image.h` and created with the host `texture_create`; `Image` and
+  `ImageButton` pass the host texture id through the UI tunnel.
 
 ## Plugin side
 
@@ -97,17 +97,17 @@ arguments live in a vector that outlives `exec()`).
   (`input_text` / `input_text_result` / `input_text_clear`) so no plugin callback or buffer pointer
   crosses the boundary, and the input widgets above use result structs. `get_style` and
   `draw_polyline` remain pointer-based in-process, and are serialized as blobs by the broker.
-- **Broker UI tunnel**: `src/broker` ships a second UI tunnel implementation whose 123 functions
-  send `UI_CALL`/`UI_REPLY` messages through the broker shared memory (1 MiB block); the host
-  `src/broker_client/ui_dispatch.cpp` executes them on its own ImGui context. Clipboard uses new
-  broker INTERACT ops. `tests/broker_area` renders a graph in the broker process and passes
-  (`hash 1a55981a`, 160562 vertices, 3 frames). Performance in the debug build is about 0.5 s per
+- **Broker UI tunnel**: `src/broker` ships a second UI tunnel implementation whose functions
+  (195 calls of UI tunnel version 4) send `UI_CALL`/`UI_REPLY` messages through the broker shared
+  memory (8 MiB block, broker protocol v3); the host `src/broker_client/ui_dispatch.cpp` executes
+  them on its own ImGui context. Clipboard and textures use the broker INTERACT ops.
+  `tests/broker_area` renders a graph in the broker process and passes (3 frames). Performance in the debug build is about 0.5 s per
   frame because each Dear ImGui call is one synchronous IPC round trip; batching draw commands
   would be the next optimisation.
 
 ## Limits
 
-- Requires host services v5 with UI tunnel version 3; older hosts refuse the plugin with a reason.
+- Requires host services v5 with UI tunnel version 4; older hosts refuse the plugin with a reason.
 - Broker text buffers are bounded: `draw_text`, `text_unformatted`, window/menu titles and `InputText`
   initial text pass through a 512-byte field (edited text returns up to 4095 bytes); very long
   strings are truncated in broker mode.
