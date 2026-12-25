@@ -136,6 +136,24 @@ distimgui_broker_call(broker, "visualnodesystem", "DestroyArea", area_arg, 1);
 distimgui_broker_stop(broker);
 ```
 
+For hosts that work without the plugin header, distimgui ships the header-only C++17/20 helper
+`sdk/distimgui_broker_client.hpp` (`distimgui::broker::Session`/`Call`), which builds the argument
+list and handles statuses without raw `distimgui_arg` arrays:
+
+```cpp
+#include "sdk/distimgui_broker_client.hpp"
+
+distimgui::broker::Session session = distimgui::broker::Session::start_widget(broker_exe, plugin_dll, &caps, &reason);
+auto create = session.call("visualnodesystem", "CreateArea");
+int32_t area = create.exec() == 0 ? create.result() : 0;
+float x = 80.0f, y = 90.0f;
+auto node = session.call("visualnodesystem", "CreateNode", area, "Source", x, y);
+int32_t source = node.exec() == 0 ? node.result() : 0;
+auto show = session.call("visualnodesystem", "ShowArea", area);  // inside a host frame
+show.exec();
+session.call("visualnodesystem", "DestroyArea", area).exec();
+```
+
 Broker CALL arguments are limited: `STR` arguments to 127 bytes, and `BUF` output arguments are not
 written back by the broker channel, so the string-returning functions (`GetAreaName`,
 `GetNodeName`, `GetAreaJson`, `GetVersion`) return empty strings over the raw broker call. Scalar
