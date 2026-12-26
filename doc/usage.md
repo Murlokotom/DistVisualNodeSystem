@@ -671,3 +671,21 @@ With a display module use `distimgui_display_run(display, ui_callback, user)`; s
   does not execute node logic itself.
 - **Headers must match.** The plugin compiles against the host's installed Dear ImGui headers; the
   host and plugin must use the same Dear ImGui version.
+
+
+## 6. Runner, screenshots and calling without this header
+
+- `distimgui::Runner` (`distributed_imgui/include/sdk/distimgui_runner.hpp`) creates the window,
+  loads/unloads this plugin DLL (`LoadPlugin`/`UnloadPlugin`), switches visual backends
+  (`RequestBackend`) and font rasterizers (`RequestFontDriver`), runs the frame loop
+  (`Run` or `BeginFrame`/`EndFrame`) and saves BMP/RGBA screenshots
+  (`RequestScreenshot`/`LastScreenshot`). The `usertest` project in `distributed_imgui/../usertest`
+  is a complete example.
+- Without including this header, the host can call the plugin through the widget tunnel module
+  `visualnodesystem` using `distimgui::client::Call` (`include/sdk/distimgui_client.hpp`) and discover
+  function signatures from the manifest using `distimgui::manifest::Document`
+  (`include/sdk/distimgui_manifest.hpp`). See `distributed_imgui/doc/16-plugin-isolation.md`.
+- In IPLUGIN mode the plugin's upstream `ImGui::` calls are implemented by
+  `src/imgui_tunnel_shim.cpp`; it snapshots the host frame state and mirrors layout state read by
+  upstream code (for example `ImGuiWindow::DC.IsSameLine`), so direct (STATIC/SHARED) and isolated
+  rendering match.

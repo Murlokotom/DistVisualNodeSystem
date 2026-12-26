@@ -1,5 +1,11 @@
 ﻿# Design of DistVisualNodeSystem
 
+> **Modes:** this document describes the `IPLUGIN` (isolated DLL + C ABI + UI tunnel) architecture.
+> The same repository also builds `STATIC` and `SHARED` modes, where the unmodified upstream code is
+> linked to the host runtime and calls the host Dear ImGui directly; one public header selects the
+> mode with `*_STATIC`/`*_SHARED`/`*_IPLUGIN` macros. See the repository README and
+> `distributed_imgui/doc/16-plugin-isolation.md`.
+
 ## Goal
 
 Wrap the unmodified `Azzinoth/VisualNodeSystem` library as a distimgui **isolated plugin**: a
