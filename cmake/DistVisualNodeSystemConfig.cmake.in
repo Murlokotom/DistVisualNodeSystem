@@ -1,0 +1,12 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(DistImgui CONFIG)
+
+set(DistVisualNodeSystem_INCLUDE_DIR "${PACKAGE_PREFIX_DIR}/include")
+set(DistVisualNodeSystem_STATIC @STATIC@)
+set(DistVisualNodeSystem_SHARED @SHARED@)
+set(DistVisualNodeSystem_IPLUGIN @IPLUGIN@)
+
+include("${CMAKE_CURRENT_LIST_DIR}/DistVisualNodeSystemTargets.cmake")
+check_required_components(DistVisualNodeSystem)

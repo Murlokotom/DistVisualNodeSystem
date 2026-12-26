@@ -9,17 +9,26 @@
 // node areas and nodes are integer handles, all objects and memory stay inside the plugin.
 
 #include "imgui.h"
-#include "imgui_tunnel_shim.h"
+#if defined(DISTVISUALNODESYSTEM_DIRECT)
+#include "imgui_internal.h"
+#endif
 
 #include "StandardNodes/BoundaryNodes/SocketMirrorNode.h"
 #include "VisualNodeFactory.h"
 #include "VisualNodeSystem.h"
 #include "host/distimgui_host.h"
+#include "stb_image.h"
+#include "tunnel/distimgui_tunnel.h"
+
+#if defined(DISTVISUALNODESYSTEM_DIRECT)
+#define DISTVNS_DIRECT 1
+#else
+#include "imgui_tunnel_shim.h"
+
 #include "host/distimgui_plugin.h"
 #include "host/distimgui_ui_tunnel.h"
 #include "sdk/distimgui_sdk.hpp"
-#include "stb_image.h"
-#include "tunnel/distimgui_tunnel.h"
+#endif
 
 #include <cstdint>
 #include <cstdio>
@@ -32,7 +41,9 @@
 
 namespace
 {
+#if !defined(DISTVNS_DIRECT)
 const distimgui_host_services* g_host = nullptr;
+#endif
 
 struct NodeRef
 {
@@ -63,7 +74,9 @@ struct AreaSlot
 
 struct PluginState
 {
+#if !defined(DISTVNS_DIRECT)
     const distimgui_host_services* host = nullptr;
+#endif
     std::vector<AreaSlot*> areas;  // area handle = index + 1
     std::vector<NodeRef> nodes;    // node handle = index + 1
     std::vector<distimgui_texture_id> textures;
@@ -142,8 +155,25 @@ void ResetIconTextures()
     IconAccess::Reset();
 }
 
+#if defined(DISTVNS_DIRECT)
+distimgui_texture_id CreateDirectTexture(const unsigned char* pixels, int width, int height)
+{
+    if (pixels == nullptr || width <= 0 || height <= 0 || ImGui::GetCurrentContext() == nullptr)
+    {
+        return 0;
+    }
+    ImTextureData* tex = IM_NEW(ImTextureData)();
+    tex->Create(ImTextureFormat_RGBA32, width, height);
+    std::memcpy(tex->GetPixels(), pixels, static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4u);
+    tex->SetStatus(ImTextureStatus_WantCreate);
+    ImGui::RegisterUserTexture(tex);
+    return static_cast<distimgui_texture_id>(reinterpret_cast<uintptr_t>(tex));
+}
+#endif
+
 void SetupTextureLoader(PluginState* state)
 {
+    (void)state;
     ResetIconTextures();
     NODE_CORE.SetTextureLoader(
         [state](const unsigned char* data, std::size_t size) -> ImTextureID
@@ -171,10 +201,19 @@ void SetupTextureLoader(PluginState* state)
             desc.format = DISTIMGUI_TEXTURE_RGBA32;
             desc.pixels = pixels;
             desc.pixels_size = static_cast<uint32_t>(width) * static_cast<uint32_t>(height) * 4u;
+            (void)desc;
             distimgui_texture_id id = 0;
+#if defined(DISTVNS_DIRECT)
+            id = CreateDirectTexture(pixels, width, height);
+#else
             const int32_t status = state->host->texture_create(state->host->user, &desc, &id);
+            if (status != 0)
+            {
+                id = 0;
+            }
+#endif
             stbi_image_free(pixels);
-            if (status != 0 || id == 0)
+            if (id == 0)
             {
                 return 0;
             }
@@ -336,9 +375,13 @@ int32_t AdaptShowArea(distimgui_arg* args, uint32_t count, int32_t* result)
     {
         return DISTIMGUI_CALL_UNKNOWN_FUNCTION;
     }
+#if !defined(DISTVNS_DIRECT)
     ImGuiTunnel_BeginFrame();
+#endif
     slot->area->Update();
+#if !defined(DISTVNS_DIRECT)
     ImGuiTunnel_EndFrame();
+#endif
     if (result != nullptr)
     {
         *result = 1;
@@ -1258,6 +1301,31 @@ const char* CompilerName()
 #endif
 }
 
+#if defined(DISTVNS_DIRECT)
+extern "C" int distimgui_vns_invoke(const char* function, distimgui_arg* args, std::uint32_t count, std::int32_t* result)
+{
+    if (function == nullptr)
+    {
+        return DISTIMGUI_CALL_UNKNOWN_FUNCTION;
+    }
+    if (g_state == nullptr)
+    {
+        PluginState* state = new PluginState();
+        g_state = state;
+        NODE_SYSTEM.Initialize();
+        SetupTextureLoader(state);
+    }
+    for (const distimgui_tunnel_entry& entry : kEntries)
+    {
+        if (entry.name != nullptr && std::strcmp(entry.name, function) == 0)
+        {
+            return entry.adapter(args, count, result);
+        }
+    }
+    return DISTIMGUI_CALL_UNKNOWN_FUNCTION;
+}
+}  // namespace
+#else
 int32_t PluginInit(const distimgui_host_services* host, void** out_state, const char** out_reason)
 {
     if (out_state != nullptr)
@@ -1428,3 +1496,4 @@ extern "C" DISTIMGUI_PLUGIN_API const distimgui_plugin_export* distimgui_plugin_
 {
     return &kExport;
 }
+#endif  // DISTVNS_DIRECT

@@ -8,7 +8,12 @@
 
 #include "imgui.h"
 
+#if defined(DISTVISUALNODESYSTEM_STATIC) || defined(DISTVISUALNODESYSTEM_SHARED)
+#define VNS_TEST_DIRECT 1
+#endif
+
 #include "dist/distimgui_renderer_null.h"
+#if !defined(VNS_TEST_DIRECT)
 #include "host/distimgui_host.h"
 #include "host/distimgui_host_services.h"
 #include "host/distimgui_plugin.h"
@@ -16,6 +21,7 @@
 #include "loader/distimgui_loader.h"
 #include "renderer/distimgui_renderer_caps.h"
 #include "sdk/distimgui_manifest.hpp"
+#endif
 
 #include <cmath>
 #include <cstdio>
@@ -88,7 +94,9 @@ FrameResult RunFrame(int area)
     ImGui::Render();
     ImDrawData* draw_data = ImGui::GetDrawData();
     distimgui_null_render_draw_data(draw_data);
+#if !defined(VNS_TEST_DIRECT)
     distimgui_host_services_poll();
+#endif
     result.draw_data = draw_data;
     result.hash = HashGeometry(draw_data);
     result.vertices = draw_data->TotalVtxCount;
@@ -98,11 +106,16 @@ FrameResult RunFrame(int area)
 
 int main(int argc, char** argv)
 {
+#if !defined(VNS_TEST_DIRECT)
     if (argc < 2)
     {
         std::fprintf(stderr, "usage: area_smoke_test <path-to-plugin>\n");
         return 2;
     }
+#else
+    (void)argc;
+    (void)argv;
+#endif
 
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
@@ -113,6 +126,10 @@ int main(int argc, char** argv)
     io.AddMousePosEvent(-3.402823466e+38F, -3.402823466e+38F);
     distimgui_null_init();
 
+#if defined(VNS_TEST_DIRECT)
+    CHECK(VisualNodeSystem::Available(), "direct plugin is available");
+    CHECK(VisualNodeSystem::Initialize(), "direct plugin initialize is a no-op returning true");
+#else
     distimgui_render_caps caps = {};
     CHECK(distimgui_renderer_caps(&caps) == 0, "null renderer reports its caps");
     distimgui_host_services_set_render_caps(&caps);
@@ -157,7 +174,14 @@ int main(int argc, char** argv)
     {
         return 1;
     }
+    CHECK(VisualNodeSystem::Available(), "isolated plugin is loaded and available");
+    CHECK(VisualNodeSystem::Initialize(), "isolated plugin initialize succeeds");
+#endif
     std::printf("library version: %s\n", VisualNodeSystem::GetVersion().c_str());
+
+    // Create an area and a small graph through the free functions.
+    const int area = VisualNodeSystem::CreateArea();
+    CHECK(area >= 1, "CreateArea returns a handle");
 
     bool found_library_font = false;
     for (int i = 0; i < ImGui::GetIO().Fonts->Fonts.Size; i++)
@@ -169,10 +193,6 @@ int main(int argc, char** argv)
         }
     }
     CHECK(found_library_font, "the VisualNodeSystem font is registered in the host atlas");
-
-    // Create an area and a small graph through the free functions.
-    const int area = VisualNodeSystem::CreateArea();
-    CHECK(area >= 1, "CreateArea returns a handle");
     VisualNodeSystem::SetAreaFillingWindow(area, true);
     VisualNodeSystem::SetAreaName(area, "demo graph");
     CHECK(VisualNodeSystem::GetAreaName(area) == "demo graph", "area name round-trip");
@@ -217,6 +237,8 @@ int main(int argc, char** argv)
     CHECK(ImGui::GetPlatformIO().Textures.Size >= 9u, "the host atlas and the built-in icon textures are present");
     CHECK(frame.hash != 0u, "geometry hash");
     const uint32_t base_hash = frame.hash;
+    const int base_vertices = frame.vertices;
+    const int base_textures = ImGui::GetPlatformIO().Textures.Size;
     const FrameResult stable = RunFrame(area);
     CHECK(stable.hash == base_hash, "the frame is stable when nothing changes");
 
@@ -283,10 +305,17 @@ int main(int argc, char** argv)
     CHECK(VisualNodeSystem::GetNodeCount(area) == 2, "node removed");
     CHECK(!VisualNodeSystem::DeleteNode(third), "deleted node handle is refused");
 
+    const int parity_nodes = VisualNodeSystem::GetNodeCount(area);
+    const int parity_connections = VisualNodeSystem::GetConnectionCount(area);
+    const int parity_changes = VisualNodeSystem::GetChangeCount(area);
     VisualNodeSystem::DestroyArea(area);
     CHECK(!VisualNodeSystem::ShowArea(area), "destroyed area handle is refused");
 
+#if defined(VNS_TEST_DIRECT)
+    VisualNodeSystem::Shutdown();
+#else
     distimgui_loader_plugin_shutdown(plugin);
+#endif
     for (int i = 0; i < 2; i++)
     {
         distimgui_null_new_frame();
@@ -296,12 +325,23 @@ int main(int argc, char** argv)
         ImGui::End();
         ImGui::Render();
         distimgui_null_render_draw_data(ImGui::GetDrawData());
+#if !defined(VNS_TEST_DIRECT)
         distimgui_host_services_poll();
+#endif
     }
+#if !defined(VNS_TEST_DIRECT)
     distimgui_loader_plugin_close(plugin);
     distimgui_host_services_reset();
+#endif
     distimgui_null_shutdown();
     ImGui::DestroyContext();
+    std::printf("PARITY_SIGNATURE vertices=%d textures=%d nodes=%d connections=%d events=%d changes=%d\n",
+                base_vertices,
+                base_textures,
+                parity_nodes,
+                parity_connections,
+                polled_events,
+                parity_changes);
 
     if (g_failures != 0)
     {

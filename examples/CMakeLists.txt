@@ -1,17 +1,41 @@
-﻿# The interactive demo: a display module plus the VisualNodeSystem plugin; no graphics header in the app.
-set(DISTVNS_DISPLAY "glfw_gl3" CACHE STRING "Display module used by the node editor demo")
-set(_display "DistImgui::imgui_display_${DISTVNS_DISPLAY}")
-if(NOT TARGET ${_display})
-    message(FATAL_ERROR "the installed package has no ${_display}; set DISTVNS_DISPLAY to a display module this composition provides")
-endif()
+﻿# Interactive demo in every enabled plugin mode: one executable per mode, one common source.
+function(distimgui_vns_demo_host target plugin_target is_iplugin)
+    target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
+    distimgui_copy_prefix_dlls(${target})
+    target_link_libraries(${target} PRIVATE
+        ${plugin_target}
+        DistImgui::runtime
+        DistImgui::imgui_fonts_stb
+        DistImgui::imgui_fonts_freetype)
+    foreach(_backend IN LISTS DistImgui_BACKENDS)
+        string(TOLOWER "${_backend}" _lower)
+        if(TARGET DistImgui::imgui_display_${_lower})
+            target_link_libraries(${target} PRIVATE DistImgui::imgui_display_${_lower})
+        elseif(TARGET DistImgui::backend_${_lower})
+            target_link_libraries(${target} PRIVATE DistImgui::backend_${_lower})
+        endif()
+    endforeach()
+    if(is_iplugin)
+        target_link_libraries(${target} PRIVATE
+            DistImgui::dist_imgui_loader
+            DistImgui::dist_imgui_host_services
+            DistImgui::dist_imgui_widget_tunnel
+            DistImgui::dist_imgui_abi)
+        add_dependencies(${target} ${plugin_target})
+        distimgui_copy_target_dll(${target} ${plugin_target})
+    endif()
+endfunction()
 
-add_executable(area_demo editor_demo/main.cpp)
-target_include_directories(area_demo PRIVATE "${PROJECT_SOURCE_DIR}/include")
-target_compile_options(area_demo PRIVATE -Wall -Wextra -Wpedantic)
-target_link_libraries(area_demo PRIVATE
-    ${_display}
-    DistImgui::imgui_fonts_stb
-    DistImgui::dist_imgui_widget_tunnel
-    DistImgui::dist_imgui_loader
-    DistImgui::dist_imgui_host_services)
-add_dependencies(area_demo distimgui_visualnodesystem_plugin)
+if(STATIC)
+    add_executable(area_demo_static editor_demo/main.cpp)
+    distimgui_vns_demo_host(area_demo_static distimgui_visualnodesystem_static FALSE)
+endif()
+if(SHARED)
+    add_executable(area_demo_shared editor_demo/main.cpp)
+    distimgui_vns_demo_host(area_demo_shared distimgui_visualnodesystem_shared FALSE)
+    distimgui_copy_target_dll(area_demo_shared distimgui_visualnodesystem_shared)
+endif()
+if(IPLUGIN)
+    add_executable(area_demo_iplugin editor_demo/main.cpp)
+    distimgui_vns_demo_host(area_demo_iplugin distimgui_visualnodesystem_iplugin TRUE)
+endif()

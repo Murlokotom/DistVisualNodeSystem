@@ -1,45 +1,95 @@
-﻿# The smoke test drives the plugin through the free functions in visualnodesystem.hpp.
-add_executable(area_smoke_test area_smoke/main.cpp)
-target_compile_options(area_smoke_test PRIVATE -Wall -Wextra -Wpedantic)
-target_include_directories(area_smoke_test PRIVATE "${PROJECT_SOURCE_DIR}/include")
-target_link_libraries(area_smoke_test PRIVATE
-    DistImgui::imgui_core
-    DistImgui::imgui_widgets
-    DistImgui::imgui_fonts_stb
-    DistImgui::imgui_renderer_null
-    DistImgui::dist_imgui_loader
-    DistImgui::dist_imgui_host_services
-    DistImgui::dist_imgui_widget_tunnel
-    DistImgui::dist_imgui_abi)
-add_dependencies(area_smoke_test distimgui_visualnodesystem_plugin)
-add_test(NAME area_smoke COMMAND area_smoke_test $<TARGET_FILE:distimgui_visualnodesystem_plugin>)
+﻿# Tests in every enabled plugin mode. STATIC and SHARED link the plugin directly; IPLUGIN loads
+# the isolated DLL through distimgui's loader and UI tunnel. A parity test compares the results of
+# all modes; broker and isolation tests apply to IPLUGIN only.
 
-find_program(DISTVNS_PYTHON NAMES python python3)
-find_program(DISTVNS_OBJDUMP NAMES objdump HINTS "C:/msys64/ucrt64/bin")
-if(DISTVNS_PYTHON AND DISTVNS_OBJDUMP)
-    add_test(NAME area_no_host_imports
-        COMMAND "${DISTVNS_PYTHON}" "${PROJECT_SOURCE_DIR}/tools/check_isolated.py"
-                --binary $<TARGET_FILE:distimgui_visualnodesystem_plugin>
-                --objdump "${DISTVNS_OBJDUMP}"
-                --forbid imgui dist_imgui)
+find_package(Python3 COMPONENTS Interpreter)
+
+function(distimgui_vns_test_target target plugin_target is_iplugin)
+    target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
+    distimgui_copy_prefix_dlls(${target})
+    target_link_libraries(${target} PRIVATE
+        ${plugin_target}
+        DistImgui::runtime
+        DistImgui::imgui_renderer_null
+        DistImgui::imgui_fonts_stb
+        DistImgui::imgui_fonts_freetype)
+    if(is_iplugin)
+        target_link_libraries(${target} PRIVATE
+            DistImgui::dist_imgui_loader
+            DistImgui::dist_imgui_host_services
+            DistImgui::dist_imgui_widget_tunnel
+            DistImgui::dist_imgui_abi)
+        add_dependencies(${target} ${plugin_target})
+        distimgui_copy_target_dll(${target} ${plugin_target})
+    endif()
+endfunction()
+
+set(DISTVNS_PARITY_ARGS "")
+
+if(STATIC)
+    add_executable(area_smoke_static area_smoke/main.cpp)
+    distimgui_vns_test_target(area_smoke_static distimgui_visualnodesystem_static FALSE)
+    add_test(NAME area_smoke_static COMMAND area_smoke_static)
+    list(APPEND DISTVNS_PARITY_ARGS --static-exe $<TARGET_FILE:area_smoke_static>)
+endif()
+if(SHARED)
+    add_executable(area_smoke_shared area_smoke/main.cpp)
+    distimgui_vns_test_target(area_smoke_shared distimgui_visualnodesystem_shared FALSE)
+    distimgui_copy_target_dll(area_smoke_shared distimgui_visualnodesystem_shared)
+    add_test(NAME area_smoke_shared COMMAND area_smoke_shared)
+    list(APPEND DISTVNS_PARITY_ARGS --shared-exe $<TARGET_FILE:area_smoke_shared>)
+endif()
+if(IPLUGIN)
+    add_executable(area_smoke_iplugin area_smoke/main.cpp)
+    distimgui_vns_test_target(area_smoke_iplugin distimgui_visualnodesystem_iplugin TRUE)
+    add_test(NAME area_smoke_iplugin
+        COMMAND area_smoke_iplugin $<TARGET_FILE:distimgui_visualnodesystem_iplugin>)
+    list(APPEND DISTVNS_PARITY_ARGS
+        --iplugin-exe $<TARGET_FILE:area_smoke_iplugin>
+        --iplugin-plugin $<TARGET_FILE:distimgui_visualnodesystem_iplugin>)
+
+    find_program(DISTVNS_OBJDUMP NAMES objdump HINTS "C:/msys64/ucrt64/bin")
+    if(Python3_Interpreter_FOUND AND DISTVNS_OBJDUMP)
+        add_test(NAME area_no_host_imports
+            COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/check_isolated.py"
+                    --binary $<TARGET_FILE:distimgui_visualnodesystem_iplugin>
+                    --objdump "${DISTVNS_OBJDUMP}"
+                    --forbid imgui dist_imgui)
+    endif()
+
+    # Broker test: the same plugin in the broker process (Windows IPC, IPLUGIN mode only).
+    if(WIN32 AND EXISTS "${DISTVNS_BROKER_EXE}")
+        add_executable(area_broker_test broker_area/main.cpp)
+        target_compile_options(area_broker_test PRIVATE -Wall -Wextra -Wpedantic)
+        distimgui_copy_prefix_dlls(area_broker_test)
+        target_link_libraries(area_broker_test PRIVATE
+            DistImgui::runtime
+            DistImgui::imgui_renderer_null
+            DistImgui::imgui_fonts_stb
+            DistImgui::imgui_fonts_freetype
+            DistImgui::dist_imgui_host_services
+            DistImgui::dist_imgui_broker_client
+            DistImgui::dist_imgui_widget_tunnel
+            DistImgui::dist_imgui_abi)
+        add_dependencies(area_broker_test distimgui_visualnodesystem_iplugin)
+        distimgui_copy_target_dll(area_broker_test distimgui_visualnodesystem_iplugin)
+        add_test(NAME area_broker
+            COMMAND area_broker_test "${DISTVNS_BROKER_EXE}" $<TARGET_FILE:distimgui_visualnodesystem_iplugin>)
+    endif()
 endif()
 
-# The same plugin in the broker process: the host talks to the plugin over shared memory and the
-# plugin's Dear ImGui calls travel back to the host through the UI tunnel over IPC.
-if(WIN32 AND EXISTS "${DISTVNS_BROKER_EXE}")
-    add_executable(area_broker_test broker_area/main.cpp)
-    target_compile_options(area_broker_test PRIVATE -Wall -Wextra -Wpedantic)
-    target_include_directories(area_broker_test PRIVATE "${PROJECT_SOURCE_DIR}/include")
-    target_link_libraries(area_broker_test PRIVATE
-        DistImgui::imgui_core
-        DistImgui::imgui_widgets
-        DistImgui::imgui_fonts_stb
-        DistImgui::imgui_renderer_null
-        DistImgui::dist_imgui_host_services
-        DistImgui::dist_imgui_broker_client
-        DistImgui::dist_imgui_widget_tunnel
-        DistImgui::dist_imgui_abi)
-    add_dependencies(area_broker_test distimgui_visualnodesystem_plugin)
-    add_test(NAME area_broker
-        COMMAND area_broker_test "${DISTVNS_BROKER_EXE}" $<TARGET_FILE:distimgui_visualnodesystem_plugin>)
+set(_mode_count 0)
+if(STATIC)
+    math(EXPR _mode_count "${_mode_count} + 1")
+endif()
+if(SHARED)
+    math(EXPR _mode_count "${_mode_count} + 1")
+endif()
+if(IPLUGIN)
+    math(EXPR _mode_count "${_mode_count} + 1")
+endif()
+if(Python3_Interpreter_FOUND AND _mode_count GREATER 1)
+    add_test(NAME area_mode_parity
+        COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/check_parity.py"
+                ${DISTVNS_PARITY_ARGS})
 endif()

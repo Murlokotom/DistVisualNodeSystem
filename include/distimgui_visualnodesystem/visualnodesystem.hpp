@@ -1,16 +1,21 @@
 #pragma once
 
 /**
- * VisualNodeSystem as a distimgui isolated widget plugin.
+ * VisualNodeSystem as a distimgui widget plugin.
  *
- * The plugin uses the unmodified sources of https://github.com/Azzinoth/VisualNodeSystem (downloaded
- * at configure time from a pinned commit) and talks to the host only through the C ABI from
- * distimgui and the UI tunnel of host services version 5 (UI tunnel version 4): no Dear ImGui source
- * is compiled into the plugin.
+ * One public header for the three plugin modes, selected by a compile definition:
  *
- * This header is the host-side abstraction layer: the library's classes (NodeSystem, NodeArea, Node,
- * NodeSocket, ...) become free functions called through the widget tunnel. Areas and nodes are
- * opaque integer handles; all objects and memory stay inside the plugin.
+ *   - DISTVISUALNODESYSTEM_STATIC: links the static plugin archive into the executable; the plugin
+ *     uses the host's Dear ImGui directly (same compiler/CRT/ABI as the host).
+ *   - DISTVISUALNODESYSTEM_SHARED: links the plugin DLL import library; the plugin uses the host's
+ *     shared Dear ImGui runtime (host must be SINGLE_SHARED or SEPARATED_SHARED).
+ *   - DISTVISUALNODESYSTEM_IPLUGIN (also the default when no mode macro is defined): the plugin is
+ *     isolated behind the C ABI and the host UI tunnel; calls are no-ops/defaults when the plugin
+ *     is not loaded. Works with every host packing mode.
+ *
+ * The plugin uses the unmodified sources of https://github.com/Azzinoth/VisualNodeSystem.
+ * The library's classes stay inside the plugin: areas and nodes are opaque integer handles and
+ * all objects and memory stay inside the plugin.
  *
  *     int area = VisualNodeSystem::CreateArea();
  *     VisualNodeSystem::SetAreaFillingWindow(area, true);
@@ -21,15 +26,38 @@
  *     VisualNodeSystem::Connect(area, a, out, b, in);
  *     // in your frame, inside an open host window:
  *     VisualNodeSystem::ShowArea(area);
+ *
+ * Available()/Initialize()/Shutdown() are lifecycle hooks: always true/no-ops in STATIC/SHARED;
+ * in IPLUGIN they check whether the plugin module is loaded.
  */
+
+#if (defined(DISTVISUALNODESYSTEM_STATIC) && defined(DISTVISUALNODESYSTEM_SHARED)) ||  \
+    (defined(DISTVISUALNODESYSTEM_STATIC) && defined(DISTVISUALNODESYSTEM_IPLUGIN)) || \
+    (defined(DISTVISUALNODESYSTEM_SHARED) && defined(DISTVISUALNODESYSTEM_IPLUGIN))
+#error "define at most one of DISTVISUALNODESYSTEM_STATIC, DISTVISUALNODESYSTEM_SHARED, DISTVISUALNODESYSTEM_IPLUGIN"
+#endif
+#if defined(DISTVISUALNODESYSTEM_STATIC) || defined(DISTVISUALNODESYSTEM_SHARED)
+#define DISTVISUALNODESYSTEM_DIRECT 1
+#endif
+#if !defined(DISTVISUALNODESYSTEM_DIRECT) && !defined(DISTVISUALNODESYSTEM_IPLUGIN)
+#define DISTVISUALNODESYSTEM_IPLUGIN 1
+#endif
 
 #include "imgui.h"
 
+#if defined(DISTVISUALNODESYSTEM_DIRECT)
+#include "tunnel/distimgui_tunnel.h"
+#else
 #include "sdk/distimgui_client.hpp"
+#endif
 
 #include <cstdint>
 #include <string>
 #include <vector>
+
+#if defined(DISTVISUALNODESYSTEM_DIRECT)
+extern "C" int distimgui_vns_invoke(const char* function, distimgui_arg* args, std::uint32_t count, std::int32_t* result);
+#endif
 
 namespace VisualNodeSystem
 {
@@ -38,8 +66,197 @@ inline const char* Module()
     return "visualnodesystem";
 }
 
+/** True when the plugin is ready to be called (direct modes) or loaded (IPLUGIN). */
+inline bool Available()
+{
+#if defined(DISTVISUALNODESYSTEM_DIRECT)
+    return true;
+#else
+    distimgui_signature signature = {};
+    return distimgui_call_describe("visualnodesystem", "CreateArea", &signature) == DISTIMGUI_CALL_OK;
+#endif
+}
+
+/** Lifecycle hook: no-op (returns true) in STATIC/SHARED; checks the loaded module in IPLUGIN. */
+inline bool Initialize()
+{
+#if defined(DISTVISUALNODESYSTEM_DIRECT)
+    return true;
+#else
+    return Available();
+#endif
+}
+
+/** Lifecycle hook: no-op in all modes (the library stays loaded). */
+inline void Shutdown() {}
+
 namespace detail
 {
+class Call
+{
+public:
+#if defined(DISTVISUALNODESYSTEM_DIRECT)
+    Call(const char* /*module*/, const char* function)
+        : function_(function)
+    {
+    }
+    Call& i(int* value)
+    {
+        return Push(DISTIMGUI_ARG_INT, value, 0u, 0u);
+    }
+    Call& f(float* value)
+    {
+        return Push(DISTIMGUI_ARG_FLOAT, value, 0u, 0u);
+    }
+    Call& d(double* value)
+    {
+        return Push(DISTIMGUI_ARG_DOUBLE, value, 0u, 0u);
+    }
+    Call& b(int* value)
+    {
+        return Push(DISTIMGUI_ARG_BOOL, value, 0u, 0u);
+    }
+    Call& str(const char* value)
+    {
+        return Push(DISTIMGUI_ARG_STR, const_cast<char*>(value), 0u, 0u);
+    }
+    Call& buf(char* value, std::uint32_t capacity)
+    {
+        return Push(DISTIMGUI_ARG_BUF, value, 0u, capacity);
+    }
+    Call& v2(float* value)
+    {
+        return Push(DISTIMGUI_ARG_VEC2, value, 0u, 0u);
+    }
+    Call& v4(float* value)
+    {
+        return Push(DISTIMGUI_ARG_VEC4, value, 0u, 0u);
+    }
+    Call& floats(float* value, std::uint32_t count)
+    {
+        return Push(DISTIMGUI_ARG_FLOATS, value, count, 0u);
+    }
+    Call& doubles(double* value, std::uint32_t count)
+    {
+        return Push(DISTIMGUI_ARG_DOUBLES, value, count, 0u);
+    }
+    Call& ints(int* value, std::uint32_t count)
+    {
+        return Push(DISTIMGUI_ARG_INTS, value, count, 0u);
+    }
+    Call& ptr(void* value)
+    {
+        return Push(DISTIMGUI_ARG_PTR, value, 0u, 0u);
+    }
+    int exec(int* result = nullptr)
+    {
+        return distimgui_vns_invoke(function_, args_.empty() ? nullptr : args_.data(), static_cast<std::uint32_t>(args_.size()), result);
+    }
+    const char* error() const
+    {
+        return "direct plugin call failed";
+    }
+    static int describe(const char*, const char*, distimgui_signature*)
+    {
+        return DISTIMGUI_CALL_OK;
+    }
+
+private:
+    Call& Push(std::uint32_t kind, void* value, std::uint32_t count, std::uint32_t capacity)
+    {
+        distimgui_arg arg = {};
+        arg.kind = kind;
+        arg.count = count;
+        arg.value = value;
+        arg.capacity = capacity;
+        args_.push_back(arg);
+        return *this;
+    }
+    const char* function_;
+    std::vector<distimgui_arg> args_;
+#else
+    Call(const char* module, const char* function)
+        : call_(module, function)
+    {
+    }
+    Call& i(int* value)
+    {
+        call_.i(value);
+        return *this;
+    }
+    Call& f(float* value)
+    {
+        call_.f(value);
+        return *this;
+    }
+    Call& d(double* value)
+    {
+        call_.d(value);
+        return *this;
+    }
+    Call& b(int* value)
+    {
+        call_.b(value);
+        return *this;
+    }
+    Call& str(const char* value)
+    {
+        call_.str(value);
+        return *this;
+    }
+    Call& buf(char* value, std::uint32_t capacity)
+    {
+        call_.buf(value, capacity);
+        return *this;
+    }
+    Call& v2(float* value)
+    {
+        call_.v2(value);
+        return *this;
+    }
+    Call& v4(float* value)
+    {
+        call_.v4(value);
+        return *this;
+    }
+    Call& floats(float* value, std::uint32_t count)
+    {
+        call_.floats(value, count);
+        return *this;
+    }
+    Call& doubles(double* value, std::uint32_t count)
+    {
+        call_.doubles(value, count);
+        return *this;
+    }
+    Call& ints(int* value, std::uint32_t count)
+    {
+        call_.ints(value, count);
+        return *this;
+    }
+    Call& ptr(void* value)
+    {
+        call_.ptr(value);
+        return *this;
+    }
+    int exec(int* result = nullptr)
+    {
+        return call_.exec(result);
+    }
+    const char* error() const
+    {
+        return call_.error();
+    }
+    static int describe(const char* module, const char* function, distimgui_signature* out)
+    {
+        return distimgui::client::Call::describe(module, function, out);
+    }
+
+private:
+    distimgui::client::Call call_;
+#endif
+};
+
 inline std::string ReadString(const char* function, const int* args, int arg_count)
 {
     char stack_buffer[1024];
@@ -49,7 +266,7 @@ inline std::string ReadString(const char* function, const int* args, int arg_cou
     for (int attempt = 0; attempt < 2; attempt++)
     {
         std::vector<int> storage(args, args + arg_count);
-        distimgui::client::Call call("visualnodesystem", function);
+        ::VisualNodeSystem::detail::Call call("visualnodesystem", function);
         for (int i = 0; i < arg_count; ++i)
         {
             call.i(&storage[static_cast<std::size_t>(i)]);
@@ -76,14 +293,14 @@ inline std::string ReadString(const char* function, const int* args, int arg_cou
 
 inline int CreateArea()
 {
-    distimgui::client::Call call("visualnodesystem", "CreateArea");
+    ::VisualNodeSystem::detail::Call call("visualnodesystem", "CreateArea");
     int area = 0;
     return call.exec(&area) == DISTIMGUI_CALL_OK ? area : 0;
 }
 
 inline void DestroyArea(int area)
 {
-    distimgui::client::Call call("visualnodesystem", "DestroyArea");
+    ::VisualNodeSystem::detail::Call call("visualnodesystem", "DestroyArea");
     call.i(&area);
     call.exec();
 }
@@ -91,7 +308,7 @@ inline void DestroyArea(int area)
 /** Runs the node area input and draws it in the current host window (like NodeArea::Update). */
 inline bool ShowArea(int area)
 {
-    distimgui::client::Call call("visualnodesystem", "ShowArea");
+    ::VisualNodeSystem::detail::Call call("visualnodesystem", "ShowArea");
     call.i(&area);
     int ok = 0;
     return call.exec(&ok) == DISTIMGUI_CALL_OK && ok != 0;
@@ -99,7 +316,7 @@ inline bool ShowArea(int area)
 
 inline void SetAreaName(int area, const char* name)
 {
-    distimgui::client::Call call("visualnodesystem", "SetAreaName");
+    ::VisualNodeSystem::detail::Call call("visualnodesystem", "SetAreaName");
     call.i(&area).str(name != nullptr ? name : "");
     call.exec();
 }
@@ -113,7 +330,7 @@ inline std::string GetAreaName(int area)
 inline void SetAreaFillingWindow(int area, bool value)
 {
     int flag = value ? 1 : 0;
-    distimgui::client::Call call("visualnodesystem", "SetAreaFillingWindow");
+    ::VisualNodeSystem::detail::Call call("visualnodesystem", "SetAreaFillingWindow");
     call.i(&area).i(&flag);
     call.exec();
 }
@@ -121,7 +338,7 @@ inline void SetAreaFillingWindow(int area, bool value)
 inline void SetAreaPosition(int area, float x, float y)
 {
     float xy[2] = {x, y};
-    distimgui::client::Call call("visualnodesystem", "SetAreaPosition");
+    ::VisualNodeSystem::detail::Call call("visualnodesystem", "SetAreaPosition");
     call.i(&area).v2(xy);
     call.exec();
 }
@@ -129,14 +346,14 @@ inline void SetAreaPosition(int area, float x, float y)
 inline void SetAreaSize(int area, float width, float height)
 {
     float xy[2] = {width, height};
-    distimgui::client::Call call("visualnodesystem", "SetAreaSize");
+    ::VisualNodeSystem::detail::Call call("visualnodesystem", "SetAreaSize");
     call.i(&area).v2(xy);
     call.exec();
 }
 
 inline void SetAreaZoom(int area, float zoom)
 {
-    distimgui::client::Call call("visualnodesystem", "SetAreaZoom");
+    ::VisualNodeSystem::detail::Call call("visualnodesystem", "SetAreaZoom");
     call.i(&area).f(&zoom);
     call.exec();
 }
@@ -144,7 +361,7 @@ inline void SetAreaZoom(int area, float zoom)
 inline float GetAreaZoom(int area)
 {
     float zoom = 0.0f;
-    distimgui::client::Call call("visualnodesystem", "GetAreaZoom");
+    ::VisualNodeSystem::detail::Call call("visualnodesystem", "GetAreaZoom");
     call.i(&area).f(&zoom);
     call.exec();
     return zoom;
@@ -152,7 +369,7 @@ inline float GetAreaZoom(int area)
 
 inline bool CenterViewOnAllElements(int area)
 {
-    distimgui::client::Call call("visualnodesystem", "CenterViewOnAllElements");
+    ::VisualNodeSystem::detail::Call call("visualnodesystem", "CenterViewOnAllElements");
     call.i(&area);
     int ok = 0;
     return call.exec(&ok) == DISTIMGUI_CALL_OK && ok != 0;
@@ -160,14 +377,14 @@ inline bool CenterViewOnAllElements(int area)
 
 inline void ClearArea(int area)
 {
-    distimgui::client::Call call("visualnodesystem", "ClearArea");
+    ::VisualNodeSystem::detail::Call call("visualnodesystem", "ClearArea");
     call.i(&area);
     call.exec();
 }
 
 inline void UnselectAll(int area)
 {
-    distimgui::client::Call call("visualnodesystem", "UnselectAll");
+    ::VisualNodeSystem::detail::Call call("visualnodesystem", "UnselectAll");
     call.i(&area);
     call.exec();
 }
@@ -180,7 +397,7 @@ inline std::string GetAreaJson(int area)
 
 inline bool LoadAreaJson(int area, const char* json)
 {
-    distimgui::client::Call call("visualnodesystem", "LoadAreaJson");
+    ::VisualNodeSystem::detail::Call call("visualnodesystem", "LoadAreaJson");
     call.i(&area).str(json != nullptr ? json : "");
     int ok = 0;
     return call.exec(&ok) == DISTIMGUI_CALL_OK && ok != 0;
@@ -188,7 +405,7 @@ inline bool LoadAreaJson(int area, const char* json)
 
 inline bool SaveAreaToFile(int area, const char* path)
 {
-    distimgui::client::Call call("visualnodesystem", "SaveAreaToFile");
+    ::VisualNodeSystem::detail::Call call("visualnodesystem", "SaveAreaToFile");
     call.i(&area).str(path != nullptr ? path : "");
     int ok = 0;
     return call.exec(&ok) == DISTIMGUI_CALL_OK && ok != 0;
@@ -196,7 +413,7 @@ inline bool SaveAreaToFile(int area, const char* path)
 
 inline bool LoadAreaFromFile(int area, const char* path)
 {
-    distimgui::client::Call call("visualnodesystem", "LoadAreaFromFile");
+    ::VisualNodeSystem::detail::Call call("visualnodesystem", "LoadAreaFromFile");
     call.i(&area).str(path != nullptr ? path : "");
     int ok = 0;
     return call.exec(&ok) == DISTIMGUI_CALL_OK && ok != 0;
@@ -204,7 +421,7 @@ inline bool LoadAreaFromFile(int area, const char* path)
 
 inline int GetNodeCount(int area)
 {
-    distimgui::client::Call call("visualnodesystem", "GetNodeCount");
+    ::VisualNodeSystem::detail::Call call("visualnodesystem", "GetNodeCount");
     call.i(&area);
     int count = 0;
     return call.exec(&count) == DISTIMGUI_CALL_OK ? count : 0;
@@ -212,7 +429,7 @@ inline int GetNodeCount(int area)
 
 inline int GetConnectionCount(int area)
 {
-    distimgui::client::Call call("visualnodesystem", "GetConnectionCount");
+    ::VisualNodeSystem::detail::Call call("visualnodesystem", "GetConnectionCount");
     call.i(&area);
     int count = 0;
     return call.exec(&count) == DISTIMGUI_CALL_OK ? count : 0;
@@ -222,7 +439,7 @@ inline int GetConnectionCount(int area)
 
 inline int CreateNode(int area, const char* name, float x, float y)
 {
-    distimgui::client::Call call("visualnodesystem", "CreateNode");
+    ::VisualNodeSystem::detail::Call call("visualnodesystem", "CreateNode");
     call.i(&area).str(name != nullptr ? name : "").f(&x).f(&y);
     int node = 0;
     return call.exec(&node) == DISTIMGUI_CALL_OK ? node : 0;
@@ -231,7 +448,7 @@ inline int CreateNode(int area, const char* name, float x, float y)
 /** Creates a node registered in the upstream NodeFactory (standard execution-flow nodes). Returns 0 when unknown. */
 inline int CreateNodeByType(int area, const char* type, float x, float y)
 {
-    distimgui::client::Call call("visualnodesystem", "CreateNodeByType");
+    ::VisualNodeSystem::detail::Call call("visualnodesystem", "CreateNodeByType");
     call.i(&area).str(type != nullptr ? type : "").f(&x).f(&y);
     int node = 0;
     return call.exec(&node) == DISTIMGUI_CALL_OK ? node : 0;
@@ -239,7 +456,7 @@ inline int CreateNodeByType(int area, const char* type, float x, float y)
 
 inline bool DeleteNode(int node)
 {
-    distimgui::client::Call call("visualnodesystem", "DeleteNode");
+    ::VisualNodeSystem::detail::Call call("visualnodesystem", "DeleteNode");
     call.i(&node);
     int ok = 0;
     return call.exec(&ok) == DISTIMGUI_CALL_OK && ok != 0;
@@ -247,7 +464,7 @@ inline bool DeleteNode(int node)
 
 inline void SetNodeName(int node, const char* name)
 {
-    distimgui::client::Call call("visualnodesystem", "SetNodeName");
+    ::VisualNodeSystem::detail::Call call("visualnodesystem", "SetNodeName");
     call.i(&node).str(name != nullptr ? name : "");
     call.exec();
 }
@@ -260,7 +477,7 @@ inline std::string GetNodeName(int node)
 
 inline void SetNodePosition(int node, float x, float y)
 {
-    distimgui::client::Call call("visualnodesystem", "SetNodePosition");
+    ::VisualNodeSystem::detail::Call call("visualnodesystem", "SetNodePosition");
     call.i(&node).f(&x).f(&y);
     call.exec();
 }
@@ -269,7 +486,7 @@ inline void GetNodePosition(int node, float* x, float* y)
 {
     float fx = 0.0f;
     float fy = 0.0f;
-    distimgui::client::Call call("visualnodesystem", "GetNodePosition");
+    ::VisualNodeSystem::detail::Call call("visualnodesystem", "GetNodePosition");
     call.i(&node).f(x != nullptr ? x : &fx).f(y != nullptr ? y : &fy);
     call.exec();
 }
@@ -277,7 +494,7 @@ inline void GetNodePosition(int node, float* x, float* y)
 /** 0 = default node, 1 = circle node (Node::NODE_STYLE). */
 inline void SetNodeStyle(int node, int style)
 {
-    distimgui::client::Call call("visualnodesystem", "SetNodeStyle");
+    ::VisualNodeSystem::detail::Call call("visualnodesystem", "SetNodeStyle");
     call.i(&node).i(&style);
     call.exec();
 }
@@ -286,7 +503,7 @@ inline void SetNodeStyle(int node, int style)
 inline int AddSocket(int node, const char* name, const char* type, bool is_output)
 {
     int flag = is_output ? 1 : 0;
-    distimgui::client::Call call("visualnodesystem", "AddSocket");
+    ::VisualNodeSystem::detail::Call call("visualnodesystem", "AddSocket");
     call.i(&node).str(name != nullptr ? name : "").str(type != nullptr ? type : "").i(&flag);
     int index = -1;
     return call.exec(&index) == DISTIMGUI_CALL_OK ? index : -1;
@@ -294,7 +511,7 @@ inline int AddSocket(int node, const char* name, const char* type, bool is_outpu
 
 inline int GetInputSocketCount(int node)
 {
-    distimgui::client::Call call("visualnodesystem", "GetInputSocketCount");
+    ::VisualNodeSystem::detail::Call call("visualnodesystem", "GetInputSocketCount");
     call.i(&node);
     int count = 0;
     return call.exec(&count) == DISTIMGUI_CALL_OK ? count : 0;
@@ -302,7 +519,7 @@ inline int GetInputSocketCount(int node)
 
 inline int GetOutputSocketCount(int node)
 {
-    distimgui::client::Call call("visualnodesystem", "GetOutputSocketCount");
+    ::VisualNodeSystem::detail::Call call("visualnodesystem", "GetOutputSocketCount");
     call.i(&node);
     int count = 0;
     return call.exec(&count) == DISTIMGUI_CALL_OK ? count : 0;
@@ -310,7 +527,7 @@ inline int GetOutputSocketCount(int node)
 
 inline bool Connect(int area, int out_node, int out_socket, int in_node, int in_socket)
 {
-    distimgui::client::Call call("visualnodesystem", "Connect");
+    ::VisualNodeSystem::detail::Call call("visualnodesystem", "Connect");
     call.i(&area).i(&out_node).i(&out_socket).i(&in_node).i(&in_socket);
     int ok = 0;
     return call.exec(&ok) == DISTIMGUI_CALL_OK && ok != 0;
@@ -318,7 +535,7 @@ inline bool Connect(int area, int out_node, int out_socket, int in_node, int in_
 
 inline bool Disconnect(int area, int out_node, int out_socket, int in_node, int in_socket)
 {
-    distimgui::client::Call call("visualnodesystem", "Disconnect");
+    ::VisualNodeSystem::detail::Call call("visualnodesystem", "Disconnect");
     call.i(&area).i(&out_node).i(&out_socket).i(&in_node).i(&in_socket);
     int ok = 0;
     return call.exec(&ok) == DISTIMGUI_CALL_OK && ok != 0;
@@ -326,7 +543,7 @@ inline bool Disconnect(int area, int out_node, int out_socket, int in_node, int 
 
 inline bool IsConnectedNodes(int area, int first_node, int second_node)
 {
-    distimgui::client::Call call("visualnodesystem", "IsConnectedNodes");
+    ::VisualNodeSystem::detail::Call call("visualnodesystem", "IsConnectedNodes");
     call.i(&area).i(&first_node).i(&second_node);
     int ok = 0;
     return call.exec(&ok) == DISTIMGUI_CALL_OK && ok != 0;
@@ -341,7 +558,7 @@ inline bool PollEvent(int area, int* type, int* node)
     int fallback = 0;
     int* out_type = type != nullptr ? type : &fallback;
     int* out_node = node != nullptr ? node : &fallback;
-    distimgui::client::Call call("visualnodesystem", "PollEvent");
+    ::VisualNodeSystem::detail::Call call("visualnodesystem", "PollEvent");
     call.i(&area).i(out_type).i(out_node);
     int popped = 0;
     return call.exec(&popped) == DISTIMGUI_CALL_OK && popped != 0;
@@ -349,7 +566,7 @@ inline bool PollEvent(int area, int* type, int* node)
 
 inline int GetEventCount(int area)
 {
-    distimgui::client::Call call("visualnodesystem", "GetEventCount");
+    ::VisualNodeSystem::detail::Call call("visualnodesystem", "GetEventCount");
     call.i(&area);
     int count = 0;
     return call.exec(&count) == DISTIMGUI_CALL_OK ? count : 0;
@@ -358,7 +575,7 @@ inline int GetEventCount(int area)
 /** Monotonic counter of node events and mutations of the area. */
 inline int GetChangeCount(int area)
 {
-    distimgui::client::Call call("visualnodesystem", "GetChangeCount");
+    ::VisualNodeSystem::detail::Call call("visualnodesystem", "GetChangeCount");
     call.i(&area);
     int count = 0;
     return call.exec(&count) == DISTIMGUI_CALL_OK ? count : 0;
@@ -367,14 +584,14 @@ inline int GetChangeCount(int area)
 /** Adds an entry to the area's main context menu; a click is reported by TakeMenuClick with this id. */
 inline void AddMenuEntry(int area, const char* label, int id)
 {
-    distimgui::client::Call call("visualnodesystem", "AddMenuEntry");
+    ::VisualNodeSystem::detail::Call call("visualnodesystem", "AddMenuEntry");
     call.i(&area).str(label != nullptr ? label : "").i(&id);
     call.exec();
 }
 
 inline void ClearMenuEntries(int area)
 {
-    distimgui::client::Call call("visualnodesystem", "ClearMenuEntries");
+    ::VisualNodeSystem::detail::Call call("visualnodesystem", "ClearMenuEntries");
     call.i(&area);
     call.exec();
 }
@@ -382,7 +599,7 @@ inline void ClearMenuEntries(int area)
 /** Returns the id of the last clicked main context menu entry and clears it (0 when none). */
 inline int TakeMenuClick(int area)
 {
-    distimgui::client::Call call("visualnodesystem", "TakeMenuClick");
+    ::VisualNodeSystem::detail::Call call("visualnodesystem", "TakeMenuClick");
     call.i(&area);
     int id = 0;
     return call.exec(&id) == DISTIMGUI_CALL_OK ? id : 0;

@@ -1,0 +1,47 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  plugin:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: gcc-all-modes
+            compiler: g++
+            options: ""
+          - name: clang-all-modes
+            compiler: clang++
+            options: ""
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build g++ clang libglfw3-dev libgl1-mesa-dev \
+            libfreetype-dev libclang-dev python3
+      - name: Build and install distimgui
+        run: |
+          LIBCLANG_DIR=$(dirname "$(find /usr/lib -name 'libclang.so*' | head -n 1)")
+          git clone --depth 1 https://github.com/Murlokotom/distimgui.git distimgui
+          cmake -S distimgui -B distimgui/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DDISTIMGUI_LIBCLANG="$LIBCLANG_DIR" -DCMAKE_INSTALL_PREFIX="$PWD/_prefix" \
+            -DCMAKE_CXX_COMPILER=${{ matrix.compiler }} \
+            -DCMAKE_C_COMPILER=${{ matrix.compiler == 'clang++' && 'clang' || 'gcc' }}
+          cmake --build distimgui/build --parallel
+          cmake --install distimgui/build
+      - name: Configure plugin
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_COMPILER=${{ matrix.compiler }} \
+            -DCMAKE_C_COMPILER=${{ matrix.compiler == 'clang++' && 'clang' || 'gcc' }} \
+            -DDistImgui_DIR="$PWD/_prefix/lib/cmake/DistImgui" ${{ matrix.options }}
+      - name: Build plugin
+        run: cmake --build build --parallel
+      - name: Test plugin
+        run: ctest --test-dir build --output-on-failure

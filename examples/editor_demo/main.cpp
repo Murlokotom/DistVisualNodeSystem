@@ -6,12 +6,18 @@
 
 #include "imgui.h"
 
+#include "dist/distimgui_backend.h"
 #include "dist/distimgui_display.h"
 #include "dist/distimgui_fonts.h"
+
+#if defined(DISTVISUALNODESYSTEM_STATIC) || defined(DISTVISUALNODESYSTEM_SHARED)
+#define VNS_DEMO_DIRECT 1
+#else
 #include "host/distimgui_host_services.h"
 #include "host/distimgui_plugin.h"
 #include "loader/distimgui_loader.h"
 #include "renderer/distimgui_renderer_caps.h"
+#endif
 
 #include <cstdio>
 
@@ -19,8 +25,10 @@ namespace
 {
 int g_area = 0;
 int g_node_count = 0;
+#if !defined(VNS_DEMO_DIRECT)
 distimgui_plugin_handle* g_plugin = nullptr;
-const char* kPluginPath = "libdistimgui_visualnodesystem_plugin.dll";
+const char* kPluginPath = "libdistimgui_visualnodesystem_iplugin.dll";
+#endif
 
 int AddNode(const char* name, float x, float y)
 {
@@ -83,10 +91,15 @@ void Ui(void* /*user*/)
 
 int main(int argc, char** argv)
 {
+#if defined(VNS_DEMO_DIRECT)
+    (void)argc;
+    (void)argv;
+#else
     if (argc > 1)
     {
         kPluginPath = argv[1];
     }
+#endif
 
     ImGui::CreateContext();
     ImGui::GetIO().IniFilename = nullptr;
@@ -97,6 +110,13 @@ int main(int argc, char** argv)
     }
     ImGui::GetIO().Fonts->AddFontDefault();
 
+#if defined(VNS_DEMO_DIRECT)
+    if (!VisualNodeSystem::Available() || !VisualNodeSystem::Initialize())
+    {
+        std::fprintf(stderr, "node system plugin is not available\n");
+        return 2;
+    }
+#else
     distimgui_render_caps caps = {};
     caps.struct_size = sizeof(caps);
     std::snprintf(caps.backend, sizeof(caps.backend), "%s", "opengl3");
@@ -117,6 +137,7 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "plugin init failed: %s\n", reason != nullptr ? reason : "(no reason)");
         return 3;
     }
+#endif
 
     g_area = VisualNodeSystem::CreateArea();
     VisualNodeSystem::SetAreaFillingWindow(g_area, true);
@@ -126,21 +147,25 @@ int main(int argc, char** argv)
     distimgui_display_desc description = {};
     description.width = 1100;
     description.height = 720;
-    description.title = "VisualNodeSystem - distimgui isolated plugin";
+    description.title = "VisualNodeSystem - distimgui";
     description.visible = 1;
     distimgui_display* display = nullptr;
     if (distimgui_display_create(&description, &display) != 0)
     {
-        std::fprintf(stderr, "display module failed\n");
+        std::fprintf(stderr, "display failed (backend '%s')\n", distimgui_backend_current());
         return 4;
     }
     const int status = distimgui_display_run(display, Ui, nullptr);
     distimgui_display_destroy(display);
 
     VisualNodeSystem::DestroyArea(g_area);
+#if defined(VNS_DEMO_DIRECT)
+    VisualNodeSystem::Shutdown();
+#else
     distimgui_loader_plugin_shutdown(g_plugin);
     distimgui_loader_plugin_close(g_plugin);
     distimgui_host_services_reset();
+#endif
     ImGui::DestroyContext();
     return status;
 }

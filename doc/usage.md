@@ -1,45 +1,76 @@
 # Using DistVisualNodeSystem
 
-`DistVisualNodeSystem` packages [Azzinoth/VisualNodeSystem](https://github.com/Azzinoth/VisualNodeSystem)
-as an isolated **distimgui** widget plugin. The unmodified upstream sources are downloaded at
-configure time from a pinned commit; they are compiled against the host's Dear ImGui headers for
-types and enums only, and every Dear ImGui call goes through the host UI tunnel. The host
-application does not include any node-editor class: node areas and nodes are opaque integer
-handles, all objects and memory stay inside the plugin DLL.
+`DistVisualNodeSystem` packages the widget library as a **distimgui** widget plugin. The host application does
+not include the upstream classes: it calls the free functions declared in `distimgui_visualnodesystem/visualnodesystem.hpp` and
+receives integer handles, plain values and `std::string`s.
+
+The same header and library sources build in three independent modes:
+
+| Mode | CMake target | Library | Header macro |
+|---|---|---|---|
+| Static | `DistVisualNodeSystem::plugin_static` | `libdistimgui_visualnodesystem_static.a` | `DISTVISUALNODESYSTEM_STATIC` |
+| Shared | `DistVisualNodeSystem::plugin_shared` | `libdistimgui_visualnodesystem_shared.dll` | `DISTVISUALNODESYSTEM_SHARED` |
+| Isolated | `DistVisualNodeSystem::plugin_iplugin` | `libdistimgui_visualnodesystem_iplugin.dll` | `DISTVISUALNODESYSTEM_IPLUGIN` |
+
+If no mode macro is defined the header defaults to `IPLUGIN` (calls are no-ops/default values when
+the plugin is not loaded). `STATIC`/`SHARED` require the linked library; their functions call the
+host Dear ImGui directly. `IPLUGIN` uses the C ABI, host services v5 and UI tunnel v4; its tunnel
+module is `visualnodesystem`.
 
 | Item | Value |
 |---|---|
-| Plugin binary (MinGW) | `libdistimgui_visualnodesystem_plugin.dll` |
-| Tunnel module name | `visualnodesystem` (`VisualNodeSystem::Module()`) |
-| Host-side header | `include/distimgui_visualnodesystem/visualnodesystem.hpp` (C++17, header-only) |
-| Host services | version **5** with UI tunnel version **4** |
-| Upstream | `Azzinoth/VisualNodeSystem`, commit `7eafdc60cca3904b2e4435a787438cf12ebc34ae` |
-| Manifest | module `visualnodesystem`, services 5..5, 41 widgets |
+| Public header | `distimgui_visualnodesystem/visualnodesystem.hpp` (C++17, header-only) |
+| Library names | `libdistimgui_visualnodesystem_static.a`, `libdistimgui_visualnodesystem_shared.dll`, `libdistimgui_visualnodesystem_iplugin.dll` |
+| Tunnel module name (IPLUGIN) | `visualnodesystem` |
+| Host services (IPLUGIN) | version **5** with UI tunnel version **4** |
+| Lifecycle | `Available()`, `Initialize()`, `Shutdown()` in every mode |
+| Manifest (IPLUGIN) | module `visualnodesystem`, services 5..5, 41 widgets |
 
 ## 1. Interface in the host application (distimgui side)
 
 ### 1.1 Build and link
 
+The host consumes the installed distimgui and plugin CMake packages:
+
 ```cmake
 find_package(DistImgui CONFIG REQUIRED)
+find_package(DistVisualNodeSystem CONFIG REQUIRED)
 
 add_executable(my_app main.cpp)
-target_include_directories(my_app PRIVATE path/to/DistVisualNodeSystem/include)
 target_link_libraries(my_app PRIVATE
-    DistImgui::imgui_core
-    DistImgui::imgui_widgets
-    DistImgui::imgui_fonts_stb
-    DistImgui::imgui_renderer_null        # or DistImgui::imgui_display_glfw_gl3, etc.
-    DistImgui::dist_imgui_loader
-    DistImgui::dist_imgui_host_services
-    DistImgui::dist_imgui_widget_tunnel
-    DistImgui::dist_imgui_abi)
+    DistVisualNodeSystem::plugin_static)   # or plugin_shared / plugin_iplugin
 ```
 
-The public header includes `imgui.h` only for `ImVec2` in the helper code; the API itself consists
-of free functions and integer handles.
+The plugin target propagates its mode macro and the required distimgui runtime/tool dependencies.
+In IPLUGIN mode the application additionally links the isolated-plugin host support
+(`DistImgui::dist_imgui_loader`, `DistImgui::dist_imgui_host_services`,
+`DistImgui::dist_imgui_widget_tunnel`, `DistImgui::dist_imgui_abi`), which is provided by the
+installed package when `IPLUGIN_SUPPORT=ON`.
 
-### 1.2 Loading the plugin
+The public header includes `imgui.h` because the API takes Dear ImGui types and flags.
+
+### 1.2 Initialising the plugin
+
+STATIC and SHARED need no loading and no host services:
+
+```cpp
+#include "distimgui_visualnodesystem/visualnodesystem.hpp"
+
+if (!VisualNodeSystem::Available() || !VisualNodeSystem::Initialize()) { /* cannot happen in direct modes */ }
+
+int area = VisualNodeSystem::CreateArea();
+int node = VisualNodeSystem::CreateNode(area, "Source", 80.0f, 90.0f);
+// each frame, inside an open host window:
+VisualNodeSystem::ShowArea(area);
+VisualNodeSystem::DestroyArea(area);
+
+VisualNodeSystem::Shutdown();
+```
+
+`Available()` returns true and `Initialize()` returns true as no-ops in STATIC/SHARED. In IPLUGIN,
+`Available()` checks whether the module is loaded and `Initialize()` returns `Available()`; the
+plugin is loaded with the standard distimgui loader and receives the host services table (version
+5 with UI tunnel v4), registering its widget table under `visualnodesystem`:
 
 ```cpp
 #include "distimgui_visualnodesystem/visualnodesystem.hpp"
@@ -49,28 +80,18 @@ of free functions and integer handles.
 #include "host/distimgui_plugin.h"
 #include "loader/distimgui_loader.h"
 
-distimgui_plugin_handle* LoadNodeSystemPlugin(const char* dll_path)
-{
-    distimgui_plugin_handle* plugin = distimgui_loader_plugin_open(dll_path);
-    if (plugin == nullptr)
-    {
-        std::fprintf(stderr, "cannot open %s: %s\n", dll_path, distimgui_loader_error());
-        return nullptr;
-    }
-    const char* reason = nullptr;
-    if (distimgui_loader_plugin_init(plugin, distimgui_host_services_instance(), &reason) != DISTIMGUI_PLUGIN_OK)
-    {
-        std::fprintf(stderr, "plugin init failed: %s\n", reason != nullptr ? reason : "(no reason)");
-        distimgui_loader_plugin_close(plugin);
-        return nullptr;
-    }
-    return plugin;
+distimgui_plugin_handle* plugin = distimgui_loader_plugin_open("libdistimgui_visualnodesystem_iplugin.dll");
+if (plugin == nullptr) { /* distimgui_loader_error() */ }
+const char* reason = nullptr;
+if (distimgui_loader_plugin_init(plugin, distimgui_host_services_instance(), &reason) != DISTIMGUI_PLUGIN_OK) {
+    /* reason */
 }
+if (VisualNodeSystem::Available() && VisualNodeSystem::Initialize()) {
+    /* use the API */
+}
+distimgui_loader_plugin_shutdown(plugin);
+distimgui_loader_plugin_close(plugin);
 ```
-
-During `PluginInit` the plugin registers its own font (the VisualNodeSystem font) in the host font
-atlas and decodes its eight built-in PNG icons into host textures. A host with services older than
-v5 or without the UI tunnel is refused with `DISTIMGUI_PLUGIN_UNSUPPORTED` and a reason.
 
 ### 1.3 How the header functions behave
 
@@ -160,7 +181,10 @@ written back by the broker channel, so the string-returning functions (`GetAreaN
 getters, events, node/connection handles and `ShowArea` work over the broker. See
 `tests/broker_area/main.cpp` for a complete broker test.
 
-## 2. How the tunnel is organised
+## 2. How the tunnel is organised (IPLUGIN)
+
+In STATIC/SHARED modes the header functions call the linked plugin library directly; this
+section and the tunnel notes describe the IPLUGIN path.
 
 - **No Dear ImGui source in the plugin.** The upstream `.cpp` files (VisualNodeSystem, NodeArea,
   boundary nodes, TextInputPopup, jsoncpp, execution-flow nodes) are compiled against the host's
@@ -583,7 +607,7 @@ void HostUi(App& app)
 
 int main(int argc, char** argv)
 {
-    const char* plugin_path = argc > 1 ? argv[1] : "libdistimgui_visualnodesystem_plugin.dll";
+    const char* plugin_path = argc > 1 ? argv[1] : "libdistimgui_visualnodesystem_iplugin.dll";
 
     ImGui::CreateContext();
     ImGui::GetIO().IniFilename = nullptr;
