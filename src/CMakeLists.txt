@@ -48,6 +48,7 @@ target_compile_definitions(distvns_upstream PUBLIC VISUAL_NODE_SYSTEM_BUILD_EXEC
 target_include_directories(distvns_upstream PUBLIC
     "${DISTVNS_UPSTREAM_DIR}"
     "${DISTVNS_UPSTREAM_DIR}/ThirdParty"
+    "${DISTVNS_UPSTREAM_DIR}/ThirdParty/jsoncpp"
     "${DISTVNS_UPSTREAM_DIR}/ThirdParty/stduuid"
     "${DISTVNS_UPSTREAM_DIR}/ThirdParty/glm"
     "${DISTVNS_GENERATED_DIR}"
@@ -76,6 +77,7 @@ function(distimgui_vns_configure_target target)
         "${DISTIMGUICT_IMGUI_INCLUDE_DIR}"
         "${DISTVNS_UPSTREAM_DIR}"
         "${DISTVNS_UPSTREAM_DIR}/ThirdParty"
+        "${DISTVNS_UPSTREAM_DIR}/ThirdParty/jsoncpp"
         "${DISTVNS_UPSTREAM_DIR}/ThirdParty/stduuid"
         "${DISTVNS_UPSTREAM_DIR}/ThirdParty/glm"
         "${DISTVNS_GENERATED_DIR}")
@@ -95,7 +97,7 @@ if(STATIC)
     target_compile_definitions(distimgui_visualnodesystem_static PRIVATE
         DISTVISUALNODESYSTEM_STATIC=1 DISTVISUALNODESYSTEM_DIRECT=1)
     target_compile_definitions(distimgui_visualnodesystem_static INTERFACE DISTVISUALNODESYSTEM_STATIC=1)
-    target_link_libraries(distimgui_visualnodesystem_static PUBLIC DistImgui::runtime)
+    target_link_libraries(distimgui_visualnodesystem_static PUBLIC DistImgui::runtime ${DISTVNS_PLATFORM_LIBS})
     set_target_properties(distimgui_visualnodesystem_static PROPERTIES
         CXX_STANDARD ${DISTVNS_DIRECT_CXX_STANDARD}
         CXX_STANDARD_REQUIRED ON
@@ -109,7 +111,7 @@ if(SHARED)
     target_compile_definitions(distimgui_visualnodesystem_shared PRIVATE
         DISTVISUALNODESYSTEM_SHARED=1 DISTVISUALNODESYSTEM_DIRECT=1)
     target_compile_definitions(distimgui_visualnodesystem_shared INTERFACE DISTVISUALNODESYSTEM_SHARED=1)
-    target_link_libraries(distimgui_visualnodesystem_shared PUBLIC DistImgui::runtime)
+    target_link_libraries(distimgui_visualnodesystem_shared PUBLIC DistImgui::runtime PRIVATE ${DISTVNS_PLATFORM_LIBS})
     if(WIN32)
         target_link_options(distimgui_visualnodesystem_shared PRIVATE
             -Wl,--export-all-symbols -Wl,--enable-runtime-pseudo-reloc)
@@ -129,6 +131,9 @@ if(IPLUGIN)
         "${CMAKE_CURRENT_SOURCE_DIR}/imgui_tunnel_shim.cpp")
     distimgui_vns_configure_target(distimgui_visualnodesystem_iplugin)
     target_compile_definitions(distimgui_visualnodesystem_iplugin PRIVATE DISTVISUALNODESYSTEM_IPLUGIN=1)
+    if(DISTVNS_PLATFORM_LIBS)
+        target_link_libraries(distimgui_visualnodesystem_iplugin PRIVATE ${DISTVNS_PLATFORM_LIBS})
+    endif()
     target_compile_definitions(distimgui_visualnodesystem_iplugin INTERFACE DISTVISUALNODESYSTEM_IPLUGIN=1)
     target_link_options(distimgui_visualnodesystem_iplugin PRIVATE -static-libgcc -static-libstdc++)
     if(WIN32)

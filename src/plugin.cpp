@@ -1302,7 +1302,15 @@ const char* CompilerName()
 }
 
 #if defined(DISTVNS_DIRECT)
-extern "C" int distimgui_vns_invoke(const char* function, distimgui_arg* args, std::uint32_t count, std::int32_t* result)
+#if defined(DISTVISUALNODESYSTEM_SHARED) && defined(_WIN32)
+#define DISTIMGUI_PLUGIN_EXPORT __declspec(dllexport)
+#elif !defined(_WIN32)
+#define DISTIMGUI_PLUGIN_EXPORT __attribute__((visibility("default")))
+#else
+#define DISTIMGUI_PLUGIN_EXPORT
+#endif
+
+extern "C" DISTIMGUI_PLUGIN_EXPORT int distimgui_vns_invoke(const char* function, distimgui_arg* args, std::uint32_t count, std::int32_t* result)
 {
     if (function == nullptr)
     {

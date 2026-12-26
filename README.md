@@ -64,9 +64,10 @@ tools/check_isolated.py, tools/check_parity.py            isolation and mode-par
 
 ## Building
 
-Requirements: same toolchain as distimgui (Windows MinGW-w64 UCRT64 GCC 16+ / Clang 23+, CMake
-4.5+, Ninja) and an installed distimgui package (`SINGLE_SHARED` + `OPENGL3_GLFW` +
-`IPLUGIN_SUPPORT=ON` is the reference).
+Requirements: same toolchain as distimgui (Windows MinGW-w64 UCRT64 GCC 16+ / Clang 23+, or Linux
+GCC/Clang; CMake 4.5+, Ninja) and an installed distimgui package (`SINGLE_SHARED` + `OPENGL3_GLFW` +
+`IPLUGIN_SUPPORT=ON` is the reference). On Linux the X11 development library (`libx11-dev`) is
+required by the upstream clipboard code.
 
 ```bash
 cmake -S . -B build -G Ninja -DDistImgui_DIR=/path/to/distimgui/lib/cmake/DistImgui

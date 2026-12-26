@@ -61,6 +61,13 @@ if(IPLUGIN AND NOT DistImgui_IPLUGIN_SUPPORT)
     message(FATAL_ERROR "DistVisualNodeSystem: IPLUGIN requires distimgui built with IPLUGIN_SUPPORT=ON")
 endif()
 
+# Upstream VisualNodeCore.cpp uses X11 clipboard APIs on Linux.
+set(DISTVNS_PLATFORM_LIBS "")
+if(UNIX AND NOT APPLE)
+    find_package(X11 REQUIRED)
+    set(DISTVNS_PLATFORM_LIBS X11::X11)
+endif()
+
 set(DISTVNS_DIRECT_CXX_STANDARD ${DistImgui_CXX_STANDARD})
 if(DISTVNS_DIRECT_CXX_STANDARD LESS 17)
     set(DISTVNS_DIRECT_CXX_STANDARD 17)
