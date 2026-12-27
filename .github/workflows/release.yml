@@ -59,7 +59,9 @@ jobs:
         shell: msys2 {0}
         env:
           DISTIMGUI_SRC: distimgui-src
-        run: bash tools/ci_release.sh
+        run: |
+          export PATH="/ucrt64/bin:$PATH"
+          bash tools/ci_release.sh
       - name: Upload platform artifact
         uses: actions/upload-artifact@v4
         with:

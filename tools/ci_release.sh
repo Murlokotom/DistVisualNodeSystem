@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) export PATH="/ucrt64/bin:$PATH" ;;
+esac
+
 PROJECT="DistVisualNodeSystem"
 IPLUGIN_TARGET="distimgui_visualnodesystem_iplugin"
 IPLUGIN_BASENAME="libdistimgui_visualnodesystem_iplugin"
