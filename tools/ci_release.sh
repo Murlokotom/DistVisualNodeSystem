@@ -77,6 +77,11 @@ CMAKE_EXTRA=()
 if [ "$(uname -s)" = "Linux" ]; then
   LIBCLANG_DIR="$(dirname "$(find /usr/lib -name 'libclang.so*' | head -n 1)")"
   CMAKE_EXTRA+=("-DDISTIMGUI_LIBCLANG=$LIBCLANG_DIR")
+elif command -v cygpath >/dev/null 2>&1; then
+  # Force the MSYS2 Python (it provides the clang bindings) and libclang directory.
+  PYTHON_EXE="$(cygpath -m "$(command -v python3)")"
+  LIBCLANG_DIR="$(cygpath -m "$(dirname "$(command -v clang)")")"
+  CMAKE_EXTRA+=("-DPython3_EXECUTABLE=$PYTHON_EXE" "-DDISTIMGUI_LIBCLANG=$LIBCLANG_DIR")
 fi
 
 echo "=== building distimgui ==="
