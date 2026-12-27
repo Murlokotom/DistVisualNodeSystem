@@ -1,0 +1,99 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: build ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows-x64
+          - os: ubuntu-latest
+            platform: linux-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch distimgui
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/distimgui
+          ref: v0.3
+          path: distimgui-src
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build g++ libglfw3-dev libgl1-mesa-dev \
+            libfreetype-dev libclang-dev python3-clang libx11-dev python3 pkg-config
+      - name: Install Windows dependencies (MSYS2 UCRT64)
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-clang
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-freetype
+            mingw-w64-ucrt-x86_64-glfw
+      - name: Build release artifacts (Linux)
+        if: runner.os == 'Linux'
+        env:
+          DISTIMGUI_SRC: distimgui-src
+        run: bash tools/ci_release.sh
+      - name: Build release artifacts (Windows)
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        env:
+          DISTIMGUI_SRC: distimgui-src
+        run: bash tools/ci_release.sh
+      - name: Upload platform artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: publish release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Create source archives
+        run: |
+          set -euo pipefail
+          PROJECT="DistVisualNodeSystem"
+          VERSION="${{ GITHUB_REF_NAME#v }}"
+          mkdir -p dist
+          git archive --format=zip --prefix="${PROJECT}-${VERSION}/" -o "dist/${PROJECT}-${VERSION}-source.zip" HEAD
+          git archive --format=tar.gz --prefix="${PROJECT}-${VERSION}/" -o "dist/${PROJECT}-${VERSION}-source.tar.gz" HEAD
+      - name: Download platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: DistVisualNodeSystem ${{ github.ref_name }}
+          tag_name: ${{ github.ref_name }}
+          generate_release_notes: true
+          files: |
+            dist/*
+            artifacts/*

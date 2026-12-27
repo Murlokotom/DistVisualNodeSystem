@@ -12,3 +12,5 @@ out/
 *.lib
 *.pdb
 __pycache__/
+/_ci/
+/dist/

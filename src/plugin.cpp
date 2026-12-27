@@ -1427,7 +1427,7 @@ const char* PluginManifest()
 {
     static const std::string manifest = []()
     {
-        distimgui::sdk::Manifest m("visualnodesystem", "VisualNodeSystem isolated node editor", "0.1.0", CompilerName());
+        distimgui::sdk::Manifest m("visualnodesystem", "VisualNodeSystem isolated node editor", "0.5.0", CompilerName());
         m.services(5, 5)
             .capability("widgets", "true")
             .capability("node_editor", "true")
@@ -1485,7 +1485,7 @@ const distimgui_plugin_export kExport = {
     5u,
     "visualnodesystem",
     "VisualNodeSystem isolated node editor",
-    "0.1.0",
+    "0.5.0",
 #if defined(__clang__)
     "clang " __clang_version__,
 #elif defined(__GNUC__)
