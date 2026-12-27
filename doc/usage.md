@@ -216,8 +216,8 @@ section and the tunnel notes describe the IPLUGIN path.
   host.
 - **Broker.** In `distimgui_broker.exe` the broker's own `distimgui_ui_tunnel` table serializes every
   call as `UI_CALL` / `UI_REPLY` over the broker shared memory (8 MiB, broker protocol v3); the host
-  executes them in `src/broker_client/ui_dispatch.cpp`. Clipboard, input snapshot and textures use
-  the broker `INTERACT` channel. `tests/broker_area` renders a graph through the broker. Each UI
+  executes them on its own ImGui context. Clipboard, input snapshot and textures use the broker
+  `INTERACT` channel. `tests/broker_area` renders a graph through the broker. Each UI
   call is one synchronous IPC round trip (about 0.5 s per frame in a debug build); batching draw
   commands is a future optimisation.
 
@@ -675,16 +675,15 @@ With a display module use `distimgui_display_run(display, ui_callback, user)`; s
 
 ## 6. Runner, screenshots and calling without this header
 
-- `distimgui::Runner` (`distributed_imgui/include/sdk/distimgui_runner.hpp`) creates the window,
+- `distimgui::Runner` (the distimgui SDK header `sdk/distimgui_runner.hpp`) creates the window,
   loads/unloads this plugin DLL (`LoadPlugin`/`UnloadPlugin`), switches visual backends
   (`RequestBackend`) and font rasterizers (`RequestFontDriver`), runs the frame loop
   (`Run` or `BeginFrame`/`EndFrame`) and saves BMP/RGBA screenshots
-  (`RequestScreenshot`/`LastScreenshot`). The `usertest` project in `distributed_imgui/../usertest`
-  is a complete example.
+  (`RequestScreenshot`/`LastScreenshot`).
 - Without including this header, the host can call the plugin through the widget tunnel module
-  `visualnodesystem` using `distimgui::client::Call` (`include/sdk/distimgui_client.hpp`) and discover
-  function signatures from the manifest using `distimgui::manifest::Document`
-  (`include/sdk/distimgui_manifest.hpp`). See `distributed_imgui/doc/16-plugin-isolation.md`.
+  `visualnodesystem` using `distimgui::client::Call` (SDK header `sdk/distimgui_client.hpp`) and
+  discover function signatures from the manifest using `distimgui::manifest::Document`
+  (`sdk/distimgui_manifest.hpp`).
 - In IPLUGIN mode the plugin's upstream `ImGui::` calls are implemented by
   `src/imgui_tunnel_shim.cpp`; it snapshots the host frame state and mirrors layout state read by
   upstream code (for example `ImGuiWindow::DC.IsSameLine`), so direct (STATIC/SHARED) and isolated

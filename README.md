@@ -149,5 +149,5 @@ int result = 0;
 if (call.exec(&result) != DISTIMGUI_CALL_OK) { /* call.error() */ }
 ```
 
-See `distributed_imgui/doc/16-plugin-isolation.md` for the plugin-side UI tunnel shim and
-`doc/17-runner-and-display.md` for the Runner/display/screenshot helpers.
+The distimgui host documentation describes the plugin-side UI tunnel shim and the
+Runner/display/screenshot helpers.

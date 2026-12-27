@@ -3,8 +3,7 @@
 > **Modes:** this document describes the `IPLUGIN` (isolated DLL + C ABI + UI tunnel) architecture.
 > The same repository also builds `STATIC` and `SHARED` modes, where the unmodified upstream code is
 > linked to the host runtime and calls the host Dear ImGui directly; one public header selects the
-> mode with `*_STATIC`/`*_SHARED`/`*_IPLUGIN` macros. See the repository README and
-> `distributed_imgui/doc/16-plugin-isolation.md`.
+> mode with `*_STATIC`/`*_SHARED`/`*_IPLUGIN` macros. See the repository README.
 
 ## Goal
 
@@ -103,10 +102,10 @@ arguments live in a vector that outlives `exec()`).
   (`input_text` / `input_text_result` / `input_text_clear`) so no plugin callback or buffer pointer
   crosses the boundary, and the input widgets above use result structs. `get_style` and
   `draw_polyline` remain pointer-based in-process, and are serialized as blobs by the broker.
-- **Broker UI tunnel**: `src/broker` ships a second UI tunnel implementation whose functions
-  (195 calls of UI tunnel version 4) send `UI_CALL`/`UI_REPLY` messages through the broker shared
-  memory (8 MiB block, broker protocol v3); the host `src/broker_client/ui_dispatch.cpp` executes
-  them on its own ImGui context. Clipboard and textures use the broker INTERACT ops.
+- **Broker UI tunnel**: the host broker ships a second UI tunnel implementation whose functions
+  (195 calls of UI tunnel version 4) send `UI_CALL`/`UI_REPLY` messages through shared memory
+  (8 MiB block, broker protocol v3); the host executes them on its own ImGui context. Clipboard
+  and textures use the broker INTERACT ops.
   `tests/broker_area` renders a graph in the broker process and passes (3 frames). Performance in the debug build is about 0.5 s per
   frame because each Dear ImGui call is one synchronous IPC round trip; batching draw commands
   would be the next optimisation.
