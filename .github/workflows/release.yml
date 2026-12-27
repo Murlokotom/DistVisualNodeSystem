@@ -79,7 +79,7 @@ jobs:
         run: |
           set -euo pipefail
           PROJECT="DistVisualNodeSystem"
-          VERSION="${{ GITHUB_REF_NAME#v }}"
+          VERSION="${GITHUB_REF_NAME#v}"
           mkdir -p dist
           git archive --format=zip --prefix="${PROJECT}-${VERSION}/" -o "dist/${PROJECT}-${VERSION}-source.zip" HEAD
           git archive --format=tar.gz --prefix="${PROJECT}-${VERSION}/" -o "dist/${PROJECT}-${VERSION}-source.tar.gz" HEAD
