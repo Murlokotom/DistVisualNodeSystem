@@ -14,7 +14,7 @@ The upstream sources are downloaded unmodified at configure time from the pinned
 |---|---|---|---|
 | Static | `STATIC` | `libdistimgui_visualnodesystem_static.a` | calls the host Dear ImGui directly |
 | Shared | `SHARED` | `libdistimgui_visualnodesystem_shared.dll` + import lib | calls the host shared runtime directly |
-| Isolated | `IPLUGIN` | `libdistimgui_visualnodesystem_iplugin.dll` | isolated C ABI + UI tunnel v4 |
+| Isolated | `IPLUGIN` | `libdistimgui_visualnodesystem_iplugin.dll` | isolated C ABI + host services v6 + UI tunnel v5 |
 
 All options default to `ON`; enabled modes build together with distinct names. The single public
 header `include/distimgui_visualnodesystem/visualnodesystem.hpp` selects its implementation with:
@@ -38,8 +38,8 @@ in the host's current window in every mode.
 The unmodified upstream `.cpp` files (VisualNodeSystem, NodeArea, boundary nodes, TextInputPopup,
 jsoncpp) are compiled against the host's Dear ImGui headers and linked into every mode. In
 `STATIC`/`SHARED` their `ImGui::` calls resolve to the host runtime. In `IPLUGIN`,
-`src/imgui_tunnel_shim.cpp` implements those calls through `distimgui_ui_tunnel` (host services v5,
-UI tunnel v4), including windows/menus/input/style/draw lists/fonts; icons decoded with vendored
+`src/imgui_tunnel_shim.cpp` implements those calls through `distimgui_ui_tunnel` (host services v6,
+UI tunnel v5), including windows/menus/input/style/draw lists/fonts; icons decoded with vendored
 `stb_image.h` are created as host textures, and the VisualNodeSystem font is registered in the host
 atlas.
 
@@ -93,7 +93,7 @@ target_link_libraries(app PRIVATE DistVisualNodeSystem::plugin_static) # or plug
 ```
 
 The target propagates `DISTVISUALNODESYSTEM_STATIC` / `_SHARED` / `_IPLUGIN`. IPLUGIN is loaded with
-`distimgui_loader_plugin_init()` (host services v5, UI tunnel v4).
+`distimgui_loader_plugin_init()` (host services v6, UI tunnel v5).
 
 ## Tests
 
@@ -122,8 +122,7 @@ The host can manage the window, visual/font drivers, plugin lifetime and screens
 `distimgui::Runner` (`include/sdk/distimgui_runner.hpp`):
 
 ```cpp
-distimgui::RunnerParams params;
-params.backend = "OPENGL3_GLFW";       // or "DX11_WIN32" with BACKEND_PLUGIN=ON
+distimgui::RunnerParams params;       // empty backend: first registered (DX11_WIN32 on Windows, OPENGL3_GLFW on Linux)
 params.font_driver = "stb_truetype";   // or "freetype"
 params.show_gui = [&] {
     if (ImGui::Button("Screenshot")) runner.RequestScreenshot("shot.bmp");

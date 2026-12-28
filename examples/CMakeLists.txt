@@ -6,7 +6,11 @@ function(distimgui_vns_demo_host target plugin_target is_iplugin)
         ${plugin_target}
         DistImgui::runtime
         DistImgui::imgui_fonts_stb
-        DistImgui::imgui_fonts_freetype)
+        DistImgui::imgui_fonts_freetype
+        DistImgui::dist_imgui_loader
+        DistImgui::dist_imgui_host_services
+        DistImgui::dist_imgui_widget_tunnel
+        DistImgui::dist_imgui_abi)
     foreach(_backend IN LISTS DistImgui_BACKENDS)
         string(TOLOWER "${_backend}" _lower)
         if(TARGET DistImgui::imgui_display_${_lower})
@@ -16,11 +20,6 @@ function(distimgui_vns_demo_host target plugin_target is_iplugin)
         endif()
     endforeach()
     if(is_iplugin)
-        target_link_libraries(${target} PRIVATE
-            DistImgui::dist_imgui_loader
-            DistImgui::dist_imgui_host_services
-            DistImgui::dist_imgui_widget_tunnel
-            DistImgui::dist_imgui_abi)
         add_dependencies(${target} ${plugin_target})
         distimgui_copy_target_dll(${target} ${plugin_target})
     endif()

@@ -45,6 +45,7 @@ file(GLOB_RECURSE DISTVNS_EXECUTION_FLOW_SOURCES "${DISTVNS_UPSTREAM_DIR}/Standa
 list(APPEND DISTVNS_UPSTREAM_SOURCES ${DISTVNS_EXECUTION_FLOW_SOURCES})
 add_library(distvns_upstream OBJECT ${DISTVNS_UPSTREAM_SOURCES})
 target_compile_definitions(distvns_upstream PUBLIC VISUAL_NODE_SYSTEM_BUILD_EXECUTION_FLOW_NODES)
+target_link_libraries(distvns_upstream PUBLIC DistImgui::imgui_config)
 target_include_directories(distvns_upstream PUBLIC
     "${DISTVNS_UPSTREAM_DIR}"
     "${DISTVNS_UPSTREAM_DIR}/ThirdParty"
@@ -85,6 +86,7 @@ function(distimgui_vns_configure_target target)
         IMGUI_DEFINE_MATH_OPERATORS
         VISUAL_NODE_SYSTEM_BUILD_EXECUTION_FLOW_NODES)
     target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
+    target_link_libraries(${target} PUBLIC DistImgui::imgui_config)
     set_target_properties(${target} PROPERTIES
         CXX_VISIBILITY_PRESET hidden
         VISIBILITY_INLINES_HIDDEN ON
