@@ -27,8 +27,8 @@
  *     // in your frame, inside an open host window:
  *     VisualNodeSystem::ShowArea(area);
  *
- * Available()/Initialize()/Shutdown() are lifecycle hooks: always true/no-ops in STATIC/SHARED;
- * in IPLUGIN they check whether the plugin module is loaded.
+ * Available() is true in STATIC/SHARED and Initialize() registers the tunnel table idempotently
+ * there; in IPLUGIN both check whether the plugin module is loaded. Shutdown() is a no-op.
  */
 
 #if (defined(DISTVISUALNODESYSTEM_STATIC) && defined(DISTVISUALNODESYSTEM_SHARED)) ||  \
@@ -45,9 +45,7 @@
 
 #include "imgui.h"
 
-#if defined(DISTVISUALNODESYSTEM_DIRECT)
-#include "tunnel/distimgui_tunnel.h"
-#else
+#if !defined(DISTVISUALNODESYSTEM_DIRECT)
 #include "sdk/distimgui_client.hpp"
 #endif
 
@@ -56,7 +54,7 @@
 #include <vector>
 
 #if defined(DISTVISUALNODESYSTEM_DIRECT)
-extern "C" int distimgui_vns_invoke(const char* function, distimgui_arg* args, std::uint32_t count, std::int32_t* result);
+extern "C" int distimgui_vns_register_tunnel();
 #endif
 
 namespace VisualNodeSystem
@@ -77,11 +75,11 @@ inline bool Available()
 #endif
 }
 
-/** Lifecycle hook: no-op (returns true) in STATIC/SHARED; checks the loaded module in IPLUGIN. */
+/** Lifecycle hook: registers the tunnel table in STATIC/SHARED; checks the loaded module in IPLUGIN. */
 inline bool Initialize()
 {
 #if defined(DISTVISUALNODESYSTEM_DIRECT)
-    return true;
+    return distimgui_vns_register_tunnel() == 0;
 #else
     return Available();
 #endif
@@ -90,91 +88,13 @@ inline bool Initialize()
 /** Lifecycle hook: no-op in all modes (the library stays loaded). */
 inline void Shutdown() {}
 
+#if !defined(DISTVISUALNODESYSTEM_DIRECT)
+#if !defined(DISTVISUALNODESYSTEM_DIRECT)
 namespace detail
 {
 class Call
 {
 public:
-#if defined(DISTVISUALNODESYSTEM_DIRECT)
-    Call(const char* /*module*/, const char* function)
-        : function_(function)
-    {
-    }
-    Call& i(int* value)
-    {
-        return Push(DISTIMGUI_ARG_INT, value, 0u, 0u);
-    }
-    Call& f(float* value)
-    {
-        return Push(DISTIMGUI_ARG_FLOAT, value, 0u, 0u);
-    }
-    Call& d(double* value)
-    {
-        return Push(DISTIMGUI_ARG_DOUBLE, value, 0u, 0u);
-    }
-    Call& b(int* value)
-    {
-        return Push(DISTIMGUI_ARG_BOOL, value, 0u, 0u);
-    }
-    Call& str(const char* value)
-    {
-        return Push(DISTIMGUI_ARG_STR, const_cast<char*>(value), 0u, 0u);
-    }
-    Call& buf(char* value, std::uint32_t capacity)
-    {
-        return Push(DISTIMGUI_ARG_BUF, value, 0u, capacity);
-    }
-    Call& v2(float* value)
-    {
-        return Push(DISTIMGUI_ARG_VEC2, value, 0u, 0u);
-    }
-    Call& v4(float* value)
-    {
-        return Push(DISTIMGUI_ARG_VEC4, value, 0u, 0u);
-    }
-    Call& floats(float* value, std::uint32_t count)
-    {
-        return Push(DISTIMGUI_ARG_FLOATS, value, count, 0u);
-    }
-    Call& doubles(double* value, std::uint32_t count)
-    {
-        return Push(DISTIMGUI_ARG_DOUBLES, value, count, 0u);
-    }
-    Call& ints(int* value, std::uint32_t count)
-    {
-        return Push(DISTIMGUI_ARG_INTS, value, count, 0u);
-    }
-    Call& ptr(void* value)
-    {
-        return Push(DISTIMGUI_ARG_PTR, value, 0u, 0u);
-    }
-    int exec(int* result = nullptr)
-    {
-        return distimgui_vns_invoke(function_, args_.empty() ? nullptr : args_.data(), static_cast<std::uint32_t>(args_.size()), result);
-    }
-    const char* error() const
-    {
-        return "direct plugin call failed";
-    }
-    static int describe(const char*, const char*, distimgui_signature*)
-    {
-        return DISTIMGUI_CALL_OK;
-    }
-
-private:
-    Call& Push(std::uint32_t kind, void* value, std::uint32_t count, std::uint32_t capacity)
-    {
-        distimgui_arg arg = {};
-        arg.kind = kind;
-        arg.count = count;
-        arg.value = value;
-        arg.capacity = capacity;
-        args_.push_back(arg);
-        return *this;
-    }
-    const char* function_;
-    std::vector<distimgui_arg> args_;
-#else
     Call(const char* module, const char* function)
         : call_(module, function)
     {
@@ -254,7 +174,6 @@ private:
 
 private:
     distimgui::client::Call call_;
-#endif
 };
 
 inline std::string ReadString(const char* function, const int* args, int arg_count)
@@ -287,6 +206,7 @@ inline std::string ReadString(const char* function, const int* args, int arg_cou
     }
     return std::string();
 }
+#endif
 }  // namespace detail
 
 /* ------------------------------------------------------------------ node areas */
@@ -609,4 +529,48 @@ inline std::string GetVersion()
 {
     return detail::ReadString("GetVersion", nullptr, 0);
 }
+#else
+/* Direct API: these wrappers call the linked VisualNodeSystem classes directly. */
+
+int CreateArea();
+void DestroyArea(int area);
+bool ShowArea(int area);
+void SetAreaName(int area, const char* name);
+std::string GetAreaName(int area);
+void SetAreaFillingWindow(int area, bool value);
+void SetAreaPosition(int area, float x, float y);
+void SetAreaSize(int area, float width, float height);
+void SetAreaZoom(int area, float zoom);
+float GetAreaZoom(int area);
+bool CenterViewOnAllElements(int area);
+void ClearArea(int area);
+void UnselectAll(int area);
+std::string GetAreaJson(int area);
+bool LoadAreaJson(int area, const char* json);
+bool SaveAreaToFile(int area, const char* path);
+bool LoadAreaFromFile(int area, const char* path);
+int GetNodeCount(int area);
+int GetConnectionCount(int area);
+int CreateNode(int area, const char* name, float x, float y);
+int CreateNodeByType(int area, const char* type, float x, float y);
+bool DeleteNode(int node);
+void SetNodeName(int node, const char* name);
+std::string GetNodeName(int node);
+void SetNodePosition(int node, float x, float y);
+void GetNodePosition(int node, float* x, float* y);
+void SetNodeStyle(int node, int style);
+int AddSocket(int node, const char* name, const char* type, bool is_output);
+int GetInputSocketCount(int node);
+int GetOutputSocketCount(int node);
+bool Connect(int area, int out_node, int out_socket, int in_node, int in_socket);
+bool Disconnect(int area, int out_node, int out_socket, int in_node, int in_socket);
+bool IsConnectedNodes(int area, int first_node, int second_node);
+bool PollEvent(int area, int* type, int* node);
+int GetEventCount(int area);
+int GetChangeCount(int area);
+void AddMenuEntry(int area, const char* label, int id);
+void ClearMenuEntries(int area);
+int TakeMenuClick(int area);
+std::string GetVersion();
+#endif
 }  // namespace VisualNodeSystem

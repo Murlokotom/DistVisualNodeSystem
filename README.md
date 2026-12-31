@@ -24,9 +24,20 @@ header `include/distimgui_visualnodesystem/visualnodesystem.hpp` selects its imp
 - `DISTVISUALNODESYSTEM_IPLUGIN` (default when no macro is defined): TLS/tunnel calls, no-ops and
   defaults when the plugin is not loaded.
 
-Every mode provides `Available()`, `Initialize()` and `Shutdown()`: true/no-op in STATIC/SHARED;
-`Available()` checks that the `visualnodesystem` module is loaded and `Initialize()` returns
-`Available()` in IPLUGIN; `Shutdown()` is a no-op.
+Every mode provides `Available()`, `Initialize()` and `Shutdown()`. In `STATIC`/`SHARED`
+`Available()` is true and `Initialize()` registers the `visualnodesystem` tunnel table idempotently
+for Lua/IPLUGIN-style dispatch; the direct wrappers call the linked upstream classes directly and
+do not use the tunnel. In `IPLUGIN`, `Available()` checks that the `visualnodesystem` module is
+loaded and `Initialize()` returns `Available()`; `Shutdown()` is a no-op.
+
+In `STATIC`/`SHARED` the original upstream API is available as well. The unmodified public headers
+are installed under `include/VisualNodeSystem/` (`VisualNodeSystem.h`, `VisualNode*.h`,
+`SubSystems/`, `StandardNodes/`, `ThirdParty/` with GLM/jsoncpp/stduuid, and the generated
+`VersionInfo/`), and the plugin target propagates `include/`, `include/VisualNodeSystem/`,
+`include/VisualNodeSystem/ThirdParty/` and `include/VisualNodeSystem/ThirdParty/stduuid/` plus
+`VISUAL_NODE_SYSTEM_BUILD_EXECUTION_FLOW_NODES`. Consumers can include `"VisualNodeSystem.h"` (or
+`"VisualNodeSystem/VisualNodeSystem.h"`) and use the `VisNodeSys::` classes directly. Upstream
+headers are only installed when `STATIC` or `SHARED` is enabled.
 
 The namespace `VisualNodeSystem` exposes free functions (`CreateArea`, `ShowArea`, `CreateNode`,
 `CreateNodeByType`, `AddSocket`, `Connect`, `GetAreaJson`, `PollEvent`, `AddMenuEntry`, ...). Node
@@ -37,7 +48,9 @@ in the host's current window in every mode.
 
 The unmodified upstream `.cpp` files (VisualNodeSystem, NodeArea, boundary nodes, TextInputPopup,
 jsoncpp) are compiled against the host's Dear ImGui headers and linked into every mode. In
-`STATIC`/`SHARED` their `ImGui::` calls resolve to the host runtime. In `IPLUGIN`,
+`STATIC`/`SHARED` their `ImGui::` calls resolve to the host runtime, the wrapper functions call the
+`VisNodeSys::` classes directly without tunnel serialization, and the shared library exports the
+upstream symbols for original-API consumers. In `IPLUGIN`,
 `src/imgui_tunnel_shim.cpp` implements those calls through `distimgui_ui_tunnel` (host services v6,
 UI tunnel v5), including windows/menus/input/style/draw lists/fonts; icons decoded with vendored
 `stb_image.h` are created as host textures, and the VisualNodeSystem font is registered in the host
@@ -52,7 +65,8 @@ ID/version/CRT/ABI as the host package; SHARED requires shared host packing.
 
 ```
 include/distimgui_visualnodesystem/visualnodesystem.hpp   single public header (mode-aware)
-src/plugin.cpp                                            plugin implementation and tunnel adapters
+src/plugin.cpp                                            plugin implementation, direct wrappers and tunnel adapters
+include/VisualNodeSystem/ (installed, direct)             unmodified upstream public headers and ThirdParty
 src/imgui_tunnel_shim.cpp/.h                              ImGui:: adapter for IPLUGIN only
 third_party/stb_image.h                                   vendored PNG decoder
 tests/area_smoke/                                         common test source built per enabled mode

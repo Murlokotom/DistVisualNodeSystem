@@ -22,6 +22,9 @@
 
 #if defined(DISTVISUALNODESYSTEM_DIRECT)
 #define DISTVNS_DIRECT 1
+#include "distimgui_visualnodesystem/visualnodesystem.hpp"
+
+#include "host/distimgui_host_services.h"
 #else
 #include "imgui_tunnel_shim.h"
 
@@ -221,6 +224,20 @@ void SetupTextureLoader(PluginState* state)
             return static_cast<ImTextureID>(id);
         });
 }
+
+#if defined(DISTVNS_DIRECT)
+PluginState* EnsureState()
+{
+    if (g_state == nullptr)
+    {
+        PluginState* state = new PluginState();
+        g_state = state;
+        NODE_SYSTEM.Initialize();
+        SetupTextureLoader(state);
+    }
+    return g_state;
+}
+#endif
 
 /* ------------------------------------------------------------------ tunnel argument helpers */
 
@@ -1316,13 +1333,7 @@ extern "C" DISTIMGUI_PLUGIN_EXPORT int distimgui_vns_invoke(const char* function
     {
         return DISTIMGUI_CALL_UNKNOWN_FUNCTION;
     }
-    if (g_state == nullptr)
-    {
-        PluginState* state = new PluginState();
-        g_state = state;
-        NODE_SYSTEM.Initialize();
-        SetupTextureLoader(state);
-    }
+    EnsureState();
     for (const distimgui_tunnel_entry& entry : kEntries)
     {
         if (entry.name != nullptr && std::strcmp(entry.name, function) == 0)
@@ -1505,3 +1516,472 @@ extern "C" DISTIMGUI_PLUGIN_API const distimgui_plugin_export* distimgui_plugin_
     return &kExport;
 }
 #endif  // DISTVNS_DIRECT
+
+#if defined(DISTVNS_DIRECT)
+extern "C" DISTIMGUI_PLUGIN_EXPORT int distimgui_vns_register_tunnel()
+{
+    EnsureState();
+    const distimgui_host_services* host = distimgui_host_services_instance();
+    if (host == nullptr || host->tunnel_register == nullptr)
+    {
+        return 1;
+    }
+    return host->tunnel_register(host->user, "visualnodesystem", kEntries, static_cast<std::uint32_t>(sizeof(kEntries) / sizeof(kEntries[0]))) == 0
+             ? 0
+             : 1;
+}
+
+namespace VisualNodeSystem
+{
+int CreateArea()
+{
+    EnsureState();
+    VisNodeSys::NodeArea* area = NODE_SYSTEM.CreateNodeArea();
+    if (area == nullptr)
+    {
+        return 0;
+    }
+    const int32_t handle = static_cast<int32_t>(g_state->areas.size()) + 1;
+    AreaSlot* slot = new AreaSlot();
+    slot->area = area;
+    g_state->areas.push_back(slot);
+    area->AddNodeEventCallback(
+        [slot, handle](VisNodeSys::Node* node, VisNodeSys::NODE_EVENT event)
+        {
+            NodeEvent record;
+            record.type = static_cast<int32_t>(event);
+            record.node = node != nullptr ? HandleForNode(node, handle) : 0;
+            slot->events.push_back(record);
+            slot->changes++;
+        });
+    return handle;
+}
+
+void DestroyArea(int area)
+{
+    AreaSlot* slot = SlotFromHandle(area);
+    if (slot == nullptr || slot->area == nullptr)
+    {
+        return;
+    }
+    g_state->areas[static_cast<std::size_t>(area - 1)] = nullptr;
+    VisNodeSys::NodeArea* node_area = slot->area;
+    slot->area = nullptr;
+    NODE_SYSTEM.DeleteNodeArea(node_area);
+    delete slot;
+}
+
+bool ShowArea(int area)
+{
+    AreaSlot* slot = SlotFromHandle(area);
+    if (slot == nullptr || slot->area == nullptr)
+    {
+        return false;
+    }
+    slot->area->Update();
+    return true;
+}
+
+void SetAreaName(int area, const char* name)
+{
+    if (VisNodeSys::NodeArea* node_area = AreaFromHandle(area))
+    {
+        node_area->SetName(name != nullptr ? name : "");
+    }
+}
+
+std::string GetAreaName(int area)
+{
+    VisNodeSys::NodeArea* node_area = AreaFromHandle(area);
+    return node_area != nullptr ? node_area->GetName() : std::string();
+}
+
+void SetAreaFillingWindow(int area, bool value)
+{
+    if (VisNodeSys::NodeArea* node_area = AreaFromHandle(area))
+    {
+        node_area->SetIsFillingWindow(value);
+    }
+}
+
+void SetAreaPosition(int area, float x, float y)
+{
+    if (VisNodeSys::NodeArea* node_area = AreaFromHandle(area))
+    {
+        node_area->SetPosition(ImVec2(x, y));
+    }
+}
+
+void SetAreaSize(int area, float width, float height)
+{
+    if (VisNodeSys::NodeArea* node_area = AreaFromHandle(area))
+    {
+        node_area->SetSize(ImVec2(width, height));
+    }
+}
+
+void SetAreaZoom(int area, float zoom)
+{
+    if (VisNodeSys::NodeArea* node_area = AreaFromHandle(area))
+    {
+        node_area->SetZoomFactor(zoom);
+    }
+}
+
+float GetAreaZoom(int area)
+{
+    VisNodeSys::NodeArea* node_area = AreaFromHandle(area);
+    return node_area != nullptr ? node_area->GetZoomFactor() : 0.0f;
+}
+
+bool CenterViewOnAllElements(int area)
+{
+    VisNodeSys::NodeArea* node_area = AreaFromHandle(area);
+    return node_area != nullptr && node_area->CenterViewOnAllElements();
+}
+
+void ClearArea(int area)
+{
+    if (VisNodeSys::NodeArea* node_area = AreaFromHandle(area))
+    {
+        node_area->Clear();
+    }
+}
+
+void UnselectAll(int area)
+{
+    if (VisNodeSys::NodeArea* node_area = AreaFromHandle(area))
+    {
+        node_area->UnSelectAll();
+    }
+}
+
+std::string GetAreaJson(int area)
+{
+    VisNodeSys::NodeArea* node_area = AreaFromHandle(area);
+    return node_area != nullptr ? node_area->ToJson() : std::string();
+}
+
+bool LoadAreaJson(int area, const char* json)
+{
+    AreaSlot* slot = SlotFromHandle(area);
+    if (slot == nullptr || slot->area == nullptr)
+    {
+        return false;
+    }
+    const bool ok = slot->area->LoadFromJson(std::string(json != nullptr ? json : ""));
+    if (ok)
+    {
+        slot->changes++;
+    }
+    return ok;
+}
+
+bool SaveAreaToFile(int area, const char* path)
+{
+    AreaSlot* slot = SlotFromHandle(area);
+    if (slot == nullptr || slot->area == nullptr)
+    {
+        return false;
+    }
+    const bool ok = slot->area->SaveToFile(std::string(path != nullptr ? path : ""));
+    if (ok)
+    {
+        slot->changes++;
+    }
+    return ok;
+}
+
+bool LoadAreaFromFile(int area, const char* path)
+{
+    AreaSlot* slot = SlotFromHandle(area);
+    if (slot == nullptr || slot->area == nullptr)
+    {
+        return false;
+    }
+    const bool ok = slot->area->LoadFromFile(std::string(path != nullptr ? path : ""));
+    if (ok)
+    {
+        slot->changes++;
+    }
+    return ok;
+}
+
+int GetNodeCount(int area)
+{
+    VisNodeSys::NodeArea* node_area = AreaFromHandle(area);
+    return node_area != nullptr ? static_cast<int>(node_area->GetNodeCount()) : 0;
+}
+
+int GetConnectionCount(int area)
+{
+    VisNodeSys::NodeArea* node_area = AreaFromHandle(area);
+    return node_area != nullptr ? static_cast<int>(node_area->GetConnectionCount()) : 0;
+}
+
+int CreateNode(int area, const char* name, float x, float y)
+{
+    AreaSlot* slot = SlotFromHandle(area);
+    if (slot == nullptr || slot->area == nullptr)
+    {
+        return 0;
+    }
+    VisNodeSys::Node* node = new VisNodeSys::Node();
+    node->SetName(name != nullptr ? name : "");
+    node->SetPosition(ImVec2(x, y));
+    if (!slot->area->AddNode(node))
+    {
+        return 0;
+    }
+    slot->changes++;
+    return HandleForNode(node, area);
+}
+
+int CreateNodeByType(int area, const char* type, float x, float y)
+{
+    AreaSlot* slot = SlotFromHandle(area);
+    if (slot == nullptr || slot->area == nullptr)
+    {
+        return 0;
+    }
+    VisNodeSys::Node* node = NODE_FACTORY.CreateNode(type != nullptr ? type : "");
+    if (node == nullptr)
+    {
+        return 0;
+    }
+    node->SetPosition(ImVec2(x, y));
+    if (!slot->area->AddNode(node))
+    {
+        return 0;
+    }
+    slot->changes++;
+    return HandleForNode(node, area);
+}
+
+bool DeleteNode(int node)
+{
+    if (g_state == nullptr || node < 1 || static_cast<std::size_t>(node) > g_state->nodes.size())
+    {
+        return false;
+    }
+    const NodeRef ref = g_state->nodes[static_cast<std::size_t>(node - 1)];
+    AreaSlot* slot = SlotFromHandle(ref.area);
+    VisNodeSys::Node* found = slot != nullptr && slot->area != nullptr ? slot->area->GetNodeByID(ref.id) : nullptr;
+    if (slot == nullptr || slot->area == nullptr || found == nullptr)
+    {
+        return false;
+    }
+    const bool ok = slot->area->Delete(found);
+    if (ok)
+    {
+        slot->changes++;
+    }
+    return ok;
+}
+
+void SetNodeName(int node, const char* name)
+{
+    if (VisNodeSys::Node* found = NodeFromHandle(node))
+    {
+        found->SetName(name != nullptr ? name : "");
+    }
+}
+
+std::string GetNodeName(int node)
+{
+    VisNodeSys::Node* found = NodeFromHandle(node);
+    return found != nullptr ? found->GetName() : std::string();
+}
+
+void SetNodePosition(int node, float x, float y)
+{
+    if (VisNodeSys::Node* found = NodeFromHandle(node))
+    {
+        found->SetPosition(ImVec2(x, y));
+    }
+}
+
+void GetNodePosition(int node, float* x, float* y)
+{
+    float fx = 0.0f;
+    float fy = 0.0f;
+    if (VisNodeSys::Node* found = NodeFromHandle(node))
+    {
+        const ImVec2 position = found->GetPosition();
+        fx = position.x;
+        fy = position.y;
+    }
+    if (x != nullptr)
+    {
+        *x = fx;
+    }
+    if (y != nullptr)
+    {
+        *y = fy;
+    }
+}
+
+void SetNodeStyle(int node, int style)
+{
+    if (VisNodeSys::Node* found = NodeFromHandle(node))
+    {
+        found->SetStyle(style == 1 ? VisNodeSys::NODE_STYLE::CIRCLE : VisNodeSys::NODE_STYLE::DEFAULT);
+    }
+}
+
+int AddSocket(int node, const char* name, const char* type, bool is_output)
+{
+    VisNodeSys::Node* found = NodeFromHandle(node);
+    if (found == nullptr)
+    {
+        return -1;
+    }
+    const VisNodeSys::NodeSocket::SocketFlow flow =
+        is_output ? VisNodeSys::NodeSocket::SocketFlow::Output : VisNodeSys::NodeSocket::SocketFlow::Input;
+    VisNodeSys::NodeSocket* socket = new VisNodeSys::NodeSocket(found, type != nullptr ? type : "", name != nullptr ? name : "", flow);
+    if (!found->AddSocket(socket))
+    {
+        return -1;
+    }
+    return static_cast<int>(flow == VisNodeSys::NodeSocket::SocketFlow::Input ? found->GetInputSocketCount() : found->GetOutputSocketCount()) - 1;
+}
+
+int GetInputSocketCount(int node)
+{
+    VisNodeSys::Node* found = NodeFromHandle(node);
+    return found != nullptr ? static_cast<int>(found->GetInputSocketCount()) : 0;
+}
+
+int GetOutputSocketCount(int node)
+{
+    VisNodeSys::Node* found = NodeFromHandle(node);
+    return found != nullptr ? static_cast<int>(found->GetOutputSocketCount()) : 0;
+}
+
+static bool ConnectLike(int area, int out_node, int out_socket, int in_node, int in_socket, bool connect)
+{
+    AreaSlot* slot = SlotFromHandle(area);
+    VisNodeSys::Node* out = NodeFromHandle(out_node);
+    VisNodeSys::Node* in = NodeFromHandle(in_node);
+    if (slot == nullptr || slot->area == nullptr || out == nullptr || in == nullptr || out_socket < 0 || in_socket < 0)
+    {
+        return false;
+    }
+    const bool ok = connect ? slot->area->TryToConnect(out, static_cast<std::size_t>(out_socket), in, static_cast<std::size_t>(in_socket))
+                            : slot->area->TryToDisconnect(out, static_cast<std::size_t>(out_socket), in, static_cast<std::size_t>(in_socket));
+    if (ok)
+    {
+        slot->changes++;
+    }
+    return ok;
+}
+
+bool Connect(int area, int out_node, int out_socket, int in_node, int in_socket)
+{
+    return ConnectLike(area, out_node, out_socket, in_node, in_socket, true);
+}
+
+bool Disconnect(int area, int out_node, int out_socket, int in_node, int in_socket)
+{
+    return ConnectLike(area, out_node, out_socket, in_node, in_socket, false);
+}
+
+bool IsConnectedNodes(int area, int first_node, int second_node)
+{
+    VisNodeSys::NodeArea* node_area = AreaFromHandle(area);
+    VisNodeSys::Node* a = NodeFromHandle(first_node);
+    VisNodeSys::Node* b = NodeFromHandle(second_node);
+    return node_area != nullptr && a != nullptr && b != nullptr && node_area->IsConnected(a, b);
+}
+
+bool PollEvent(int area, int* type, int* node)
+{
+    AreaSlot* slot = SlotFromHandle(area);
+    if (slot == nullptr || slot->events.empty())
+    {
+        return false;
+    }
+    const NodeEvent event = slot->events.front();
+    slot->events.pop_front();
+    if (type != nullptr)
+    {
+        *type = event.type;
+    }
+    if (node != nullptr)
+    {
+        *node = event.node;
+    }
+    return true;
+}
+
+int GetEventCount(int area)
+{
+    AreaSlot* slot = SlotFromHandle(area);
+    return slot != nullptr ? static_cast<int>(slot->events.size()) : 0;
+}
+
+int GetChangeCount(int area)
+{
+    AreaSlot* slot = SlotFromHandle(area);
+    return slot != nullptr ? slot->changes : 0;
+}
+
+void AddMenuEntry(int area, const char* label, int id)
+{
+    AreaSlot* slot = SlotFromHandle(area);
+    if (slot == nullptr || slot->area == nullptr)
+    {
+        return;
+    }
+    MenuEntry entry;
+    entry.label = label != nullptr ? label : "";
+    entry.id = id;
+    slot->menu.push_back(entry);
+    if (slot->menu.size() == 1u)
+    {
+        slot->area->SetMainContextMenuFunction(
+            [slot]()
+            {
+                for (std::size_t i = 0; i < slot->menu.size(); i++)
+                {
+                    if (ImGui::MenuItem(slot->menu[i].label.c_str()))
+                    {
+                        slot->pending_menu_click = slot->menu[i].id;
+                    }
+                }
+            });
+    }
+}
+
+void ClearMenuEntries(int area)
+{
+    AreaSlot* slot = SlotFromHandle(area);
+    if (slot == nullptr)
+    {
+        return;
+    }
+    slot->menu.clear();
+    if (slot->area != nullptr)
+    {
+        slot->area->SetMainContextMenuFunction(nullptr);
+    }
+}
+
+int TakeMenuClick(int area)
+{
+    AreaSlot* slot = SlotFromHandle(area);
+    if (slot == nullptr)
+    {
+        return 0;
+    }
+    const int id = slot->pending_menu_click;
+    slot->pending_menu_click = 0;
+    return id;
+}
+
+std::string GetVersion()
+{
+    return NODE_SYSTEM.GetVersion();
+}
+}  // namespace VisualNodeSystem
+#endif

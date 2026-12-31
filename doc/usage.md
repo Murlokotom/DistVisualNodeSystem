@@ -1,8 +1,9 @@
 # Using DistVisualNodeSystem
 
-`DistVisualNodeSystem` packages the widget library as a **distimgui** widget plugin. The host application does
-not include the upstream classes: it calls the free functions declared in `distimgui_visualnodesystem/visualnodesystem.hpp` and
-receives integer handles, plain values and `std::string`s.
+`DistVisualNodeSystem` packages the widget library as a **distimgui** widget plugin. The host
+application can call the free functions declared in
+`distimgui_visualnodesystem/visualnodesystem.hpp` (integer handles, plain values and `std::string`s),
+or in `STATIC`/`SHARED` include and use the original upstream `VisNodeSys::` classes directly.
 
 The same header and library sources build in three independent modes:
 
@@ -13,13 +14,21 @@ The same header and library sources build in three independent modes:
 | Isolated | `DistVisualNodeSystem::plugin_iplugin` | `libdistimgui_visualnodesystem_iplugin.dll` | `DISTVISUALNODESYSTEM_IPLUGIN` |
 
 If no mode macro is defined the header defaults to `IPLUGIN` (calls are no-ops/default values when
-the plugin is not loaded). `STATIC`/`SHARED` require the linked library; their functions call the
-host Dear ImGui directly. `IPLUGIN` uses the C ABI, host services v5 and UI tunnel v4; its tunnel
-module is `visualnodesystem`.
+the plugin is not loaded). `STATIC`/`SHARED` require the linked library; their wrappers call the
+linked `VisNodeSys::` classes directly and the host Dear ImGui directly. `IPLUGIN` uses the C ABI,
+host services v5 and UI tunnel v4; its tunnel module is `visualnodesystem`. In `STATIC`/`SHARED`
+`Initialize()` registers the `visualnodesystem` tunnel table idempotently for Lua/IPLUGIN-style
+dispatch; the direct wrappers do not use it.
+
+In `STATIC`/`SHARED` the unmodified upstream headers and their ThirdParty headers are installed
+under `include/VisualNodeSystem/`, and the plugin target propagates the include directories and
+`VISUAL_NODE_SYSTEM_BUILD_EXECUTION_FLOW_NODES`. Original API code can include
+`"VisualNodeSystem.h"` and use `VisNodeSys::NodeArea`, `VisNodeSys::Node`, `NODE_SYSTEM`, etc.
 
 | Item | Value |
 |---|---|
 | Public header | `distimgui_visualnodesystem/visualnodesystem.hpp` (C++17, header-only) |
+| Upstream headers (STATIC/SHARED) | installed under `include/VisualNodeSystem/` (upstream headers and `ThirdParty/`) |
 | Library names | `libdistimgui_visualnodesystem_static.a`, `libdistimgui_visualnodesystem_shared.dll`, `libdistimgui_visualnodesystem_iplugin.dll` |
 | Tunnel module name (IPLUGIN) | `visualnodesystem` |
 | Host services (IPLUGIN) | version **5** with UI tunnel version **4** |
@@ -67,10 +76,12 @@ VisualNodeSystem::DestroyArea(area);
 VisualNodeSystem::Shutdown();
 ```
 
-`Available()` returns true and `Initialize()` returns true as no-ops in STATIC/SHARED. In IPLUGIN,
-`Available()` checks whether the module is loaded and `Initialize()` returns `Available()`; the
-plugin is loaded with the standard distimgui loader and receives the host services table (version
-5 with UI tunnel v4), registering its widget table under `visualnodesystem`:
+`Available()` returns true in STATIC/SHARED. `Initialize()` registers the `visualnodesystem` tunnel
+table idempotently (using the host services instance) and returns true, so Lua/tunnel clients can
+still dispatch calls in direct builds. In IPLUGIN, `Available()` checks whether the module is loaded
+and `Initialize()` returns `Available()`; the plugin is loaded with the standard distimgui loader
+and receives the host services table (version 5 with UI tunnel v4), registering its widget table
+under `visualnodesystem`:
 
 ```cpp
 #include "distimgui_visualnodesystem/visualnodesystem.hpp"
@@ -95,8 +106,10 @@ distimgui_loader_plugin_close(plugin);
 
 ### 1.3 How the header functions behave
 
-Every function in `namespace VisualNodeSystem` is one widget tunnel call in the module
-`visualnodesystem`:
+In `STATIC`/`SHARED`, every function in `namespace VisualNodeSystem` calls the linked upstream
+`VisNodeSys::` classes directly (areas and nodes are handles to real `NodeArea`/`Node` objects); no
+`distimgui_arg` or tunnel invocation is used. In `IPLUGIN`, every function is one widget tunnel
+call in the module `visualnodesystem`:
 
 ```cpp
 inline int GetNodeCount(int area)

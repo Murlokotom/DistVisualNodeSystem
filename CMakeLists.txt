@@ -162,6 +162,16 @@ install(TARGETS ${DISTVNS_INSTALL_TARGETS}
     RUNTIME DESTINATION bin
     LIBRARY DESTINATION lib)
 install(DIRECTORY include/ DESTINATION include)
+if(STATIC OR SHARED)
+    install(DIRECTORY "${DISTVNS_UPSTREAM_DIR}/" DESTINATION include/VisualNodeSystem
+        FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp" PATTERN "*.inl")
+    install(DIRECTORY "${DISTVNS_UPSTREAM_DIR}/ThirdParty/stduuid/gsl/"
+        DESTINATION include/VisualNodeSystem/ThirdParty/stduuid/gsl)
+    if(EXISTS "${DISTVNS_GENERATED_DIR}/VersionInfo/VISUAL_NODE_SYSTEM_Version.h")
+        install(FILES "${DISTVNS_GENERATED_DIR}/VersionInfo/VISUAL_NODE_SYSTEM_Version.h"
+            DESTINATION include/VisualNodeSystem/VersionInfo)
+    endif()
+endif()
 install(EXPORT DistVisualNodeSystemTargets
     NAMESPACE DistVisualNodeSystem::
     DESTINATION lib/cmake/DistVisualNodeSystem)

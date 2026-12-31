@@ -58,8 +58,8 @@ target_include_directories(distvns_upstream PUBLIC
 set_target_properties(distvns_upstream PROPERTIES
     CXX_STANDARD 17
     CXX_STANDARD_REQUIRED ON
-    CXX_VISIBILITY_PRESET hidden
-    VISIBILITY_INLINES_HIDDEN ON
+    CXX_VISIBILITY_PRESET default
+    VISIBILITY_INLINES_HIDDEN OFF
     POSITION_INDEPENDENT_CODE ON)
 
 set(DISTVNS_PLUGIN_SOURCES
@@ -67,10 +67,23 @@ set(DISTVNS_PLUGIN_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/stb_image_impl.cpp"
     $<TARGET_OBJECTS:distvns_upstream>)
 
-function(distimgui_vns_configure_target target)
-    target_include_directories(${target} PUBLIC
-        "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>"
-        "$<INSTALL_INTERFACE:include>")
+function(distimgui_vns_configure_target target direct)
+    if(direct)
+        target_include_directories(${target} PUBLIC
+            "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>"
+            "$<BUILD_INTERFACE:${DISTVNS_UPSTREAM_DIR}>"
+            "$<BUILD_INTERFACE:${DISTVNS_UPSTREAM_DIR}/ThirdParty>"
+            "$<BUILD_INTERFACE:${DISTVNS_UPSTREAM_DIR}/ThirdParty/stduuid>"
+            "$<BUILD_INTERFACE:${DISTVNS_GENERATED_DIR}>"
+            "$<INSTALL_INTERFACE:include>"
+            "$<INSTALL_INTERFACE:include/VisualNodeSystem>"
+            "$<INSTALL_INTERFACE:include/VisualNodeSystem/ThirdParty>"
+            "$<INSTALL_INTERFACE:include/VisualNodeSystem/ThirdParty/stduuid>")
+    else()
+        target_include_directories(${target} PUBLIC
+            "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>"
+            "$<INSTALL_INTERFACE:include>")
+    endif()
     target_include_directories(${target} PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}"
         "${PROJECT_SOURCE_DIR}/third_party"
@@ -95,11 +108,14 @@ endfunction()
 
 if(STATIC)
     add_library(distimgui_visualnodesystem_static STATIC ${DISTVNS_PLUGIN_SOURCES})
-    distimgui_vns_configure_target(distimgui_visualnodesystem_static)
+    distimgui_vns_configure_target(distimgui_visualnodesystem_static TRUE)
     target_compile_definitions(distimgui_visualnodesystem_static PRIVATE
         DISTVISUALNODESYSTEM_STATIC=1 DISTVISUALNODESYSTEM_DIRECT=1)
-    target_compile_definitions(distimgui_visualnodesystem_static INTERFACE DISTVISUALNODESYSTEM_STATIC=1)
+    target_compile_definitions(distimgui_visualnodesystem_static PUBLIC DISTVISUALNODESYSTEM_STATIC=1 VISUAL_NODE_SYSTEM_BUILD_EXECUTION_FLOW_NODES)
     target_link_libraries(distimgui_visualnodesystem_static PUBLIC DistImgui::runtime ${DISTVNS_PLATFORM_LIBS})
+    if(TARGET DistImgui::dist_imgui_host_services)
+        target_link_libraries(distimgui_visualnodesystem_static PUBLIC DistImgui::dist_imgui_host_services)
+    endif()
     set_target_properties(distimgui_visualnodesystem_static PROPERTIES
         CXX_STANDARD ${DISTVNS_DIRECT_CXX_STANDARD}
         CXX_STANDARD_REQUIRED ON
@@ -109,11 +125,17 @@ endif()
 
 if(SHARED)
     add_library(distimgui_visualnodesystem_shared SHARED ${DISTVNS_PLUGIN_SOURCES})
-    distimgui_vns_configure_target(distimgui_visualnodesystem_shared)
+    distimgui_vns_configure_target(distimgui_visualnodesystem_shared TRUE)
     target_compile_definitions(distimgui_visualnodesystem_shared PRIVATE
         DISTVISUALNODESYSTEM_SHARED=1 DISTVISUALNODESYSTEM_DIRECT=1)
-    target_compile_definitions(distimgui_visualnodesystem_shared INTERFACE DISTVISUALNODESYSTEM_SHARED=1)
+    target_compile_definitions(distimgui_visualnodesystem_shared PUBLIC DISTVISUALNODESYSTEM_SHARED=1 VISUAL_NODE_SYSTEM_BUILD_EXECUTION_FLOW_NODES)
     target_link_libraries(distimgui_visualnodesystem_shared PUBLIC DistImgui::runtime PRIVATE ${DISTVNS_PLATFORM_LIBS})
+    if(TARGET DistImgui::dist_imgui_host_services)
+        target_link_libraries(distimgui_visualnodesystem_shared PUBLIC DistImgui::dist_imgui_host_services)
+    endif()
+    set_target_properties(distimgui_visualnodesystem_shared PROPERTIES
+        CXX_VISIBILITY_PRESET default
+        VISIBILITY_INLINES_HIDDEN OFF)
     if(WIN32)
         target_link_options(distimgui_visualnodesystem_shared PRIVATE
             -Wl,--export-all-symbols -Wl,--enable-runtime-pseudo-reloc)
@@ -131,7 +153,7 @@ if(IPLUGIN)
     add_library(distimgui_visualnodesystem_iplugin SHARED
         ${DISTVNS_PLUGIN_SOURCES}
         "${CMAKE_CURRENT_SOURCE_DIR}/imgui_tunnel_shim.cpp")
-    distimgui_vns_configure_target(distimgui_visualnodesystem_iplugin)
+    distimgui_vns_configure_target(distimgui_visualnodesystem_iplugin FALSE)
     target_compile_definitions(distimgui_visualnodesystem_iplugin PRIVATE DISTVISUALNODESYSTEM_IPLUGIN=1)
     if(UNIX AND NOT APPLE)
         # The isolated plugin resolves clipboard access through the UI tunnel; hidden Xlib stubs
