@@ -48,7 +48,7 @@ if(IPLUGIN)
         --iplugin-exe $<TARGET_FILE:area_smoke_iplugin>
         --iplugin-plugin $<TARGET_FILE:distimgui_visualnodesystem_iplugin>)
 
-    find_program(DISTVNS_OBJDUMP NAMES objdump HINTS "C:/msys64/ucrt64/bin")
+    find_program(DISTVNS_OBJDUMP NAMES objdump)
     if(Python3_Interpreter_FOUND AND DISTVNS_OBJDUMP)
         add_test(NAME area_no_host_imports
             COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/check_isolated.py"
