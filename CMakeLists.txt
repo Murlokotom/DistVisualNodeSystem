@@ -1,5 +1,5 @@
 ﻿cmake_minimum_required(VERSION 3.20)
-project(DistVisualNodeSystem VERSION 0.5.0 LANGUAGES CXX)
+project(DistVisualNodeSystem VERSION 0.5.0.01 LANGUAGES CXX)
 
 # VisualNodeSystem as a distimgui widget plugin with three independent modes:
 #   STATIC  - static archive linked into the executable, uses the host's Dear ImGui
