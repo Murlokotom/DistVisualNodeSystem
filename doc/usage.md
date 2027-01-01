@@ -16,9 +16,11 @@ The same header and library sources build in three independent modes:
 If no mode macro is defined the header defaults to `IPLUGIN` (calls are no-ops/default values when
 the plugin is not loaded). `STATIC`/`SHARED` require the linked library; their wrappers call the
 linked `VisNodeSys::` classes directly and the host Dear ImGui directly. `IPLUGIN` uses the C ABI,
-host services v5 and UI tunnel v4; its tunnel module is `visualnodesystem`. In `STATIC`/`SHARED`
-`Initialize()` registers the `visualnodesystem` tunnel table idempotently for Lua/IPLUGIN-style
-dispatch; the direct wrappers do not use it.
+host services range 5..5 (current host services v7 is append-only compatible) and UI tunnel v6; its
+tunnel module is `visualnodesystem`. In `STATIC`/`SHARED` `Initialize()` registers the
+`visualnodesystem` tunnel table idempotently for Lua/IPLUGIN-style dispatch; the direct wrappers do
+not use it. Upstream documentation:
+[Azzinoth/VisualNodeSystem README](https://github.com/Azzinoth/VisualNodeSystem/blob/master/README.md).
 
 In `STATIC`/`SHARED` the unmodified upstream headers and their ThirdParty headers are installed
 under `include/VisualNodeSystem/`, and the plugin target propagates the include directories and
@@ -31,9 +33,9 @@ under `include/VisualNodeSystem/`, and the plugin target propagates the include 
 | Upstream headers (STATIC/SHARED) | installed under `include/VisualNodeSystem/` (upstream headers and `ThirdParty/`) |
 | Library names | `libdistimgui_visualnodesystem_static.a`, `libdistimgui_visualnodesystem_shared.dll`, `libdistimgui_visualnodesystem_iplugin.dll` |
 | Tunnel module name (IPLUGIN) | `visualnodesystem` |
-| Host services (IPLUGIN) | version **5** with UI tunnel version **4** |
+| Host services (IPLUGIN) | services range **5..5** (current host v7 compatible) with UI tunnel version **6** |
 | Lifecycle | `Available()`, `Initialize()`, `Shutdown()` in every mode |
-| Manifest (IPLUGIN) | module `visualnodesystem`, services 5..5, 41 widgets |
+| Manifest (IPLUGIN) | module `visualnodesystem`, services 5..5, capability `ui_tunnel=6`, 41 widgets |
 
 ## 1. Interface in the host application (distimgui side)
 
@@ -80,8 +82,8 @@ VisualNodeSystem::Shutdown();
 table idempotently (using the host services instance) and returns true, so Lua/tunnel clients can
 still dispatch calls in direct builds. In IPLUGIN, `Available()` checks whether the module is loaded
 and `Initialize()` returns `Available()`; the plugin is loaded with the standard distimgui loader
-and receives the host services table (version 5 with UI tunnel v4), registering its widget table
-under `visualnodesystem`:
+and receives the host services table (declared range 5..5, UI tunnel v6), registering its widget
+table under `visualnodesystem`:
 
 ```cpp
 #include "distimgui_visualnodesystem/visualnodesystem.hpp"
@@ -196,15 +198,15 @@ getters, events, node/connection handles and `ShowArea` work over the broker. Se
 
 ## 2. How the tunnel is organised (IPLUGIN)
 
-In STATIC/SHARED modes the header functions call the linked plugin library directly; this
-section and the tunnel notes describe the IPLUGIN path.
+In `STATIC`/`SHARED` modes the header functions call the linked `VisNodeSys::` classes directly;
+this section and the tunnel notes describe the `IPLUGIN` path.
 
 - **No Dear ImGui source in the plugin.** The upstream `.cpp` files (VisualNodeSystem, NodeArea,
   boundary nodes, TextInputPopup, jsoncpp, execution-flow nodes) are compiled against the host's
   installed Dear ImGui headers for types and enums only. `src/imgui_tunnel_shim.cpp` defines the
   `ImGui::` functions, `ImDrawList`/`ImDrawListSplitter` methods, `ImGuiStyle::ScaleAllSizes`, font
   helpers and the global `GImGui` context pointer that the linker asks for, forwarding each call to
-  `distimgui_host_services::ui` (`distimgui_ui_tunnel`, version 4). The plugin exports only
+  `distimgui_host_services::ui` (`distimgui_ui_tunnel`, version 6). The plugin exports only
   `distimgui_plugin_export_v1` and imports no `imgui`/`dist_imgui` library.
 - **Fake context from the host frame.** Fake `ImGuiContext`, `ImGuiWindow`, `ImGuiIO`, `ImFontAtlas`
   and `ImDrawList` storage is filled from `get_frame_state` at the start of `ShowArea` and after
@@ -231,8 +233,7 @@ section and the tunnel notes describe the IPLUGIN path.
   call as `UI_CALL` / `UI_REPLY` over the broker shared memory (8 MiB, broker protocol v3); the host
   executes them on its own ImGui context. Clipboard, input snapshot and textures use the broker
   `INTERACT` channel. `tests/broker_area` renders a graph through the broker. Each UI
-  call is one synchronous IPC round trip (about 0.5 s per frame in a debug build); batching draw
-  commands is a future optimisation.
+  call is one synchronous IPC round trip (about 0.5 s per frame in a debug build).
 
 ## 3. API reference
 

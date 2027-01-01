@@ -15,14 +15,15 @@ The upstream sources are downloaded at configure time (pinned archive, sha256 ve
 never edited. They are compiled against the host's Dear ImGui **headers** for types, enums and
 flags only. The plugin's `src/imgui_tunnel_shim.cpp` defines every `ImGui::`, `ImDrawList`,
 `ImDrawListSplitter`, `ImGuiStyle` and `ImFontAtlas` symbol the linker requests (the list is exactly
-what `-Wl,--no-undefined` asks for) and forwards it to the host through `distimgui_ui_tunnel`, the
-UI tunnel of host services version 5. No Dear ImGui source is compiled into or linked into the
-plugin, and the plugin's import table has no `imgui` or `dist_imgui` entry.
+what `-Wl,--no-undefined` asks for) and forwards it to the host through `distimgui_ui_tunnel`
+(current UI tunnel version 6; the plugin declares host services range 5..5). No Dear ImGui source
+is compiled into or linked into the plugin, and the plugin's import table has no `imgui` or
+`dist_imgui` entry.
 
 ## UI tunnel extensions
 
-VisualNodeSystem uses more Dear ImGui surface than the text editor, so the UI tunnel was extended
-with appended fields and functions (first in version 2, still inside host services version 5):
+VisualNodeSystem uses the current UI tunnel (version 6, append-only, accepted by current host
+services v7) and these operations:
 
 - frame state: mouse position/delta/wheel/clicked/released/clicked positions, `WantTextInput`,
   current and hovered window IDs, window position and size, in addition to the v1 fields;
@@ -71,12 +72,13 @@ instead of dangling. Sockets are addressed by their index in the node's input/ou
 `GetAreaJson`/`LoadAreaJson` and the file functions expose serialization; all data stays in the
 plugin heap.
 
-The public header `include/distimgui_visualnodesystem/visualnodesystem.hpp` is header-only C++17
-and maps each free function to one tunnel call; string outputs go into a caller buffer
+The public header `include/distimgui_visualnodesystem/visualnodesystem.hpp` is header-only C++17:
+in `STATIC`/`SHARED` it calls the linked `VisNodeSys::` classes directly, while in `IPLUGIN` it maps
+each free function to one tunnel call; string outputs go into a caller buffer
 (`ReadString` retries once with a heap buffer sized from the returned length, and integer
 arguments live in a vector that outlives `exec()`).
 
-## Implemented after the first version
+## Implemented features
 
 - **Font registration**: `ImFontAtlas::AddFontFromMemoryTTF` forwards the decoded upstream font
   bytes to the host (`font_add_from_memory`, host copies them into its own storage and adds them
@@ -85,7 +87,7 @@ arguments live in a vector that outlives `exec()`).
 - **Icons**: `third_party/stb_image.h` (vendored single header, commit pinned in
   `third_party/VENDOR-stb_image.md`) decodes the 8 built-in PNGs in the plugin's
   `NodeCore::SetTextureLoader`; each becomes a host texture via `texture_create`, and the UI tunnel
-  `image`/`image_button` now take a `distimgui_texture_id` and resolve it to the host
+  `image`/`image_button` take a `distimgui_texture_id` and resolve it to the host
   `ImTextureRef`. Textures are destroyed and icon slots reset on shutdown.
 - **Execution-flow nodes**: all upstream `StandardNodes/ExecutionFlowNodes/**` sources are compiled
   and `VISUAL_NODE_SYSTEM_BUILD_EXECUTION_FLOW_NODES` is defined; `CreateNodeByType(area, type, x, y)`
@@ -97,22 +99,22 @@ arguments live in a vector that outlives `exec()`).
   The main context menu is data-driven: `AddMenuEntry`/`ClearMenuEntries` register entries, the
   plugin installs a `SetMainContextMenuFunction` lambda that draws them through the tunnel and
   records clicks for `TakeMenuClick`.
-- **Value-based calls (UI tunnel version 3)**: `menu_item` takes/returns selection bits,
+- **Value-based calls**: `menu_item` takes/returns selection bits,
   `color_picker4` takes and returns RGBA structs, `input_text` uses a host-owned buffer
   (`input_text` / `input_text_result` / `input_text_clear`) so no plugin callback or buffer pointer
   crosses the boundary, and the input widgets above use result structs. `get_style` and
   `draw_polyline` remain pointer-based in-process, and are serialized as blobs by the broker.
 - **Broker UI tunnel**: the host broker ships a second UI tunnel implementation whose functions
-  (195 calls of UI tunnel version 4) send `UI_CALL`/`UI_REPLY` messages through shared memory
-  (8 MiB block, broker protocol v3); the host executes them on its own ImGui context. Clipboard
-  and textures use the broker INTERACT ops.
-  `tests/broker_area` renders a graph in the broker process and passes (3 frames). Performance in the debug build is about 0.5 s per
-  frame because each Dear ImGui call is one synchronous IPC round trip; batching draw commands
-  would be the next optimisation.
+  send `UI_CALL`/`UI_REPLY` messages through shared memory (8 MiB block, broker protocol v3); the
+  host executes them on its own ImGui context. Clipboard and textures use the broker INTERACT ops.
+  `tests/broker_area` renders a graph in the broker process and passes (3 frames). Performance in the
+  debug build is about 0.5 s per frame because each Dear ImGui call is one synchronous IPC round
+  trip.
 
 ## Limits
 
-- Requires host services v5 with UI tunnel version 4; older hosts refuse the plugin with a reason.
+- Requires host services range 5..5 and UI tunnel version 6; incompatible hosts refuse the plugin
+  with a reason.
 - Broker text buffers are bounded: `draw_text`, `text_unformatted`, window/menu titles and `InputText`
   initial text pass through a 512-byte field (edited text returns up to 4095 bytes); very long
   strings are truncated in broker mode.
@@ -121,5 +123,5 @@ arguments live in a vector that outlives `exec()`).
   the plugin offers generic nodes, all upstream standard execution-flow nodes, sockets,
   connections, comments, sub-areas, link nodes, serialization, events and data-driven menus.
 - Fake window pool holds up to 16 host windows per frame.
-- The upstream execution-flow execute callback (`ExecuteNodeNetwork`) runs inside the plugin; the
-  host can drive it only through future tunnel functions.
+- The upstream execution-flow execute callback (`ExecuteNodeNetwork`) runs inside the plugin and is
+  not exposed through the current tunnel interface.

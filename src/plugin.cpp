@@ -1,4 +1,4 @@
-// VisualNodeSystem as an isolated distimgui widget plugin (host services version 5, UI tunnel v3).
+// VisualNodeSystem as an isolated distimgui widget plugin (host services range 5..5, UI tunnel v6).
 //
 // The unmodified upstream sources (downloaded at configure time from the pinned repository commit)
 // are compiled against the host's Dear ImGui headers for types and enums only; every ImGui call
@@ -1372,7 +1372,7 @@ int32_t PluginInit(const distimgui_host_services* host, void** out_state, const 
     {
         if (out_reason != nullptr)
         {
-            *out_reason = "host services version 5 with UI tunnel version 3 are required";
+            *out_reason = "host services version 5 with UI tunnel version 6 are required";
         }
         return DISTIMGUI_PLUGIN_UNSUPPORTED;
     }
@@ -1442,7 +1442,7 @@ const char* PluginManifest()
         m.services(5, 5)
             .capability("widgets", "true")
             .capability("node_editor", "true")
-            .capability("ui_tunnel", "3")
+            .capability("ui_tunnel", "6")
             .requirement("host_services", "5")
             .widget("visualnodesystem", "CreateArea", "", 0, 0, "int", "Creates a node area inside the plugin; returns its handle")
             .widget("visualnodesystem", "DestroyArea", "int", 1, 1, "void", "Destroys a node area")
